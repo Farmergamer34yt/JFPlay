@@ -3,7 +3,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Dict, Set
+from typing import Dict, Optional, Set
 
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from fastapi import FastAPI, HTTPException, Request
@@ -21,6 +21,8 @@ from ps_bridge import (
 
 if HAS_PYREMOTEPLAY:
     from pyremoteplay import RPDevice
+    from pyremoteplay.oauth import get_login_url, get_user_account
+    from pyremoteplay.profile import Profiles, UserProfile
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("jfplay")
@@ -53,10 +55,14 @@ class ConsoleIn(BaseModel):
     fps: int = 60
 
 
+class PsnLoginIn(BaseModel):
+    redirect_url: str
+
+
 class PairIn(BaseModel):
     ip: str
-    psn_id: str
     pin: str
+    psn_user: Optional[str] = None
 
 
 class OfferIn(BaseModel):
@@ -65,9 +71,62 @@ class OfferIn(BaseModel):
     ip: str
 
 
+def _require_pyremoteplay():
+    if not HAS_PYREMOTEPLAY:
+        raise HTTPException(
+            status_code=500,
+            detail=f"pyremoteplay import failed: {PYREMOTEPLAY_ERROR}",
+        )
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     return templates.TemplateResponse(request=request, name="index.html")
+
+
+@app.get("/api/psn/login-url")
+async def psn_login_url():
+    _require_pyremoteplay()
+    return {"url": get_login_url()}
+
+
+@app.get("/api/psn/profiles")
+async def psn_profiles():
+    if not HAS_PYREMOTEPLAY:
+        return {"profiles": []}
+    profiles = Profiles.load()
+    return {"profiles": list(profiles.usernames)}
+
+
+@app.post("/api/psn/login")
+async def psn_login(payload: PsnLoginIn):
+    _require_pyremoteplay()
+    url = payload.redirect_url.strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="Paste the full redirect URL.")
+    try:
+        account = await asyncio.to_thread(get_user_account, url)
+        if not account:
+            raise RuntimeError("Sony rejected the redirect URL (it may have expired—try signing in again).")
+
+        # Extract username and Base64 account ID from pyremoteplay's OAuth response
+        user_name = (
+            account.get("online_id")
+            or account.get("name")
+            or account.get("user_name")
+            or "PSN_User"
+        )
+        psn_id = account.get("id") or account.get("user_rpid") or account.get("account_id")
+        if not psn_id:
+            raise RuntimeError(f"Unexpected PSN account payload: {list(account.keys())}")
+
+        profiles = Profiles.load()
+        profiles.update_user(UserProfile(user_name, {"id": psn_id, "hosts": {}}))
+        profiles.save()
+        return {"ok": True, "username": user_name, "message": f"Signed in as {user_name}"}
+    except Exception as exc:
+        logger.exception("PSN OAuth login failed")
+        raise HTTPException(status_code=400, detail=str(exc) or exc.__class__.__name__)
 
 
 @app.get("/api/consoles")
@@ -78,7 +137,6 @@ async def list_consoles():
         port = 9302 if c.get("console_type", "PS5") == "PS5" else 987
         status = await asyncio.to_thread(probe_udp_playstation, c["ip"], port, 0.5)
         results.append({**c, "status": status["state"]})
-    # Built-in test target for WebRTC & gamepad diagnostics
     results.insert(
         0,
         {
@@ -110,11 +168,7 @@ async def wake_console(ip: str):
     console = store.get(ip)
     if not console:
         raise HTTPException(status_code=404, detail="Console not found")
-    if not HAS_PYREMOTEPLAY:
-        raise HTTPException(
-            status_code=500,
-            detail=f"pyremoteplay import failed: {PYREMOTEPLAY_ERROR}",
-        )
+    _require_pyremoteplay()
     dev = RPDevice(ip)
     dev.wakeup(console.get("psn_user", ""))
     return {"ok": True, "message": f"Wake packet sent to {ip}"}
@@ -122,12 +176,16 @@ async def wake_console(ip: str):
 
 @app.post("/api/pair")
 async def pair_console(payload: PairIn):
-    if not HAS_PYREMOTEPLAY:
+    _require_pyremoteplay()
+    profiles = Profiles.load()
+    usernames = list(profiles.usernames)
+    user_name = payload.psn_user or (usernames[0] if usernames else None)
+
+    if not user_name or user_name not in profiles:
         raise HTTPException(
-            status_code=500,
-            detail=f"pyremoteplay import failed: {PYREMOTEPLAY_ERROR}",
+            status_code=400,
+            detail="No PSN account signed in. Click 'Sign in to PSN' in the sidebar first.",
         )
-    from pyremoteplay.profile import Profiles, UserProfile
 
     dev = RPDevice(payload.ip)
     try:
@@ -136,28 +194,18 @@ async def pair_console(payload: PairIn):
         elif hasattr(dev, "get_status"):
             await asyncio.to_thread(dev.get_status)
 
-        profiles = Profiles.load()
-        user_name = payload.psn_id
-        if user_name not in profiles:
-            profiles.update_user(
-                UserProfile(user_name, {"id": payload.psn_id, "hosts": {}})
-            )
-            profiles.save()
-
         res = await asyncio.to_thread(
-            dev.register, user_name, payload.pin, 2.0, profiles, True
+            dev.register, user_name, payload.pin.strip(), 2.0, profiles, True
         )
         if not res:
             raise RuntimeError(
-                "Registration rejected by PlayStation. Verify PIN and PSN ID."
+                "Registration rejected by PlayStation. Make sure the 8-digit PIN screen is still open on your PS5."
             )
         store.upsert({"ip": payload.ip, "psn_user": user_name})
-        return {"ok": True, "message": "Console paired successfully"}
+        return {"ok": True, "message": f"Paired with {user_name}!"}
     except Exception as exc:
         logger.exception("Pair failed for %s", payload.ip)
-        raise HTTPException(
-            status_code=400, detail=str(exc) or exc.__class__.__name__
-        )
+        raise HTTPException(status_code=400, detail=str(exc) or exc.__class__.__name__)
 
 
 @app.post("/api/webrtc/offer")
