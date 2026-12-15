@@ -122,17 +122,14 @@ class TestPatternVideoTrack(MediaStreamTrack):
         if wait > 0:
             await asyncio.sleep(wait)
 
-        # Animated dark radar/grid frame
         img = np.zeros((self.height, self.width, 3), dtype=np.uint8)
         img[:, :, 0] = 15
         img[:, :, 1] = 20
         img[:, :, 2] = 32
 
-        # Moving scanbar to visually verify 60fps smoothness
         x = (self._pts * 14) % self.width
         img[:, max(0, x - 6):min(self.width, x + 6), :] = [56, 189, 248]
 
-        # Stick reticle controlled by live browser gamepad input
         lx = float(self.last_input.get("lx", 0.0))
         ly = float(self.last_input.get("ly", 0.0))
         cx = int(self.width / 2 + lx * 260)
@@ -157,10 +154,45 @@ class RemotePlayVideoTrack(MediaStreamTrack):
 
     async def recv(self) -> av.VideoFrame:
         frame = await self.frame_queue.get()
+        if frame.format.name != "yuv420p":
+            frame = frame.reformat(format="yuv420p")
         self._pts += 1
         frame.pts = self._pts
         frame.time_base = fractions.Fraction(1, self.fps)
         return frame
+
+
+if HAS_PYREMOTEPLAY:
+    class WebRTCReceiver(QueueReceiver):
+        """Event-driven receiver that pushes decoded frames straight into asyncio.Queue."""
+
+        def __init__(self, loop: asyncio.AbstractEventLoop, frame_queue: asyncio.Queue):
+            super().__init__(max_frames=2)
+            self._loop = loop
+            self._frame_queue = frame_queue
+            self._frames_received = 0
+
+        def handle_video(self, frame: av.VideoFrame) -> None:
+            self._frames_received += 1
+            if self._frames_received == 1:
+                logger.info(
+                    "First PS5 video frame received: %sx%s (%s)",
+                    frame.width,
+                    frame.height,
+                    frame.format.name,
+                )
+            self._loop.call_soon_threadsafe(self._enqueue, frame)
+
+        def _enqueue(self, frame: av.VideoFrame) -> None:
+            if self._frame_queue.full():
+                try:
+                    self._frame_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                self._frame_queue.put_nowait(frame)
+            except asyncio.QueueFull:
+                pass
 
 
 class PlayStationSession:
@@ -198,7 +230,8 @@ class PlayStationSession:
             self.device.wakeup(psn_user)
             await asyncio.sleep(5)
 
-        receiver = QueueReceiver()
+        loop = asyncio.get_running_loop()
+        receiver = WebRTCReceiver(loop, self.frame_queue)
         self.device.create_session(
             psn_user,
             receiver=receiver,
@@ -206,22 +239,6 @@ class PlayStationSession:
             fps=int(self.console.get("fps", 60)),
         )
         await self.device.connect()
-        asyncio.create_task(self._pump_video(receiver))
-
-    async def _pump_video(self, receiver: Any) -> None:
-        while self._active:
-            try:
-                frame = await asyncio.to_thread(receiver.get_video_frame)
-                if frame is not None:
-                    if self.frame_queue.full():
-                        try:
-                            self.frame_queue.get_nowait()
-                        except asyncio.QueueEmpty:
-                            pass
-                    await self.frame_queue.put(frame)
-            except Exception as exc:
-                logger.debug("Frame pump error: %s", exc)
-                await asyncio.sleep(0.01)
 
     def apply_input(self, state: Dict[str, Any]) -> None:
         self.input_packets += 1
