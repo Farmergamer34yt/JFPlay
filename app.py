@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Dict, Set
 
@@ -23,11 +24,23 @@ if HAS_PYREMOTEPLAY:
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("jfplay")
 
-app = FastAPI(title="JFPlay")
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 store = ConsoleStore()
 pcs: Set[RTCPeerConnection] = set()
 sessions: Dict[RTCPeerConnection, PlayStationSession] = {}
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    for pc, sess in list(sessions.items()):
+        await sess.stop()
+        await pc.close()
+    pcs.clear()
+    sessions.clear()
+
+
+app = FastAPI(title="JFPlay", lifespan=lifespan)
 
 
 class ConsoleIn(BaseModel):
@@ -53,7 +66,7 @@ class OfferIn(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request})
+    return templates.TemplateResponse(request=request, name="index.html")
 
 
 @app.get("/api/consoles")
@@ -64,7 +77,7 @@ async def list_consoles():
         port = 9302 if c.get("console_type", "PS5") == "PS5" else 987
         status = await asyncio.to_thread(probe_udp_playstation, c["ip"], port, 0.5)
         results.append({**c, "status": status["state"]})
-    # Always include built-in test target for quick WebRTC/gamepad diagnostics
+    # Built-in test target for WebRTC & gamepad diagnostics
     results.insert(
         0,
         {
@@ -165,12 +178,3 @@ async def webrtc_offer(offer: OfferIn):
     answer = await pc.createAnswer()
     await pc.setLocalDescription(answer)
     return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
-
-
-@app.on_event("shutdown")
-async def on_shutdown():
-    for pc, sess in list(sessions.items()):
-        await sess.stop()
-        await pc.close()
-    pcs.clear()
-    sessions.clear()
