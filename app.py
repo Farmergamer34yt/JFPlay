@@ -127,6 +127,8 @@ async def pair_console(payload: PairIn):
             status_code=500,
             detail=f"pyremoteplay import failed: {PYREMOTEPLAY_ERROR}",
         )
+    from pyremoteplay.profile import Profiles, UserProfile
+
     dev = RPDevice(payload.ip)
     try:
         if hasattr(dev, "async_get_status"):
@@ -134,12 +136,22 @@ async def pair_console(payload: PairIn):
         elif hasattr(dev, "get_status"):
             await asyncio.to_thread(dev.get_status)
 
-        res = await asyncio.to_thread(dev.register, payload.psn_id, payload.pin)
-        if res is False:
+        profiles = Profiles.load()
+        user_name = payload.psn_id
+        if user_name not in profiles:
+            profiles.update_user(
+                UserProfile(user_name, {"id": payload.psn_id, "hosts": {}})
+            )
+            profiles.save()
+
+        res = await asyncio.to_thread(
+            dev.register, user_name, payload.pin, 2.0, profiles, True
+        )
+        if not res:
             raise RuntimeError(
                 "Registration rejected by PlayStation. Verify PIN and PSN ID."
             )
-        store.upsert({"ip": payload.ip, "psn_user": payload.psn_id})
+        store.upsert({"ip": payload.ip, "psn_user": user_name})
         return {"ok": True, "message": "Console paired successfully"}
     except Exception as exc:
         logger.exception("Pair failed for %s", payload.ip)
