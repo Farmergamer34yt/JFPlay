@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from ps_bridge import (
     ConsoleStore,
     HAS_PYREMOTEPLAY,
+    PYREMOTEPLAY_ERROR,
     PlayStationSession,
     probe_udp_playstation,
 )
@@ -110,7 +111,10 @@ async def wake_console(ip: str):
     if not console:
         raise HTTPException(status_code=404, detail="Console not found")
     if not HAS_PYREMOTEPLAY:
-        raise HTTPException(status_code=500, detail="pyremoteplay not installed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"pyremoteplay import failed: {PYREMOTEPLAY_ERROR}",
+        )
     dev = RPDevice(ip)
     dev.wakeup(console.get("psn_user", ""))
     return {"ok": True, "message": f"Wake packet sent to {ip}"}
@@ -119,16 +123,29 @@ async def wake_console(ip: str):
 @app.post("/api/pair")
 async def pair_console(payload: PairIn):
     if not HAS_PYREMOTEPLAY:
-        raise HTTPException(status_code=500, detail="pyremoteplay not installed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"pyremoteplay import failed: {PYREMOTEPLAY_ERROR}",
+        )
     dev = RPDevice(payload.ip)
     try:
+        if hasattr(dev, "async_get_status"):
+            await dev.async_get_status()
+        elif hasattr(dev, "get_status"):
+            await asyncio.to_thread(dev.get_status)
+
         res = await asyncio.to_thread(dev.register, payload.psn_id, payload.pin)
-        if not res:
-            raise RuntimeError("Registration rejected by PlayStation. Verify PIN and PSN ID.")
+        if res is False:
+            raise RuntimeError(
+                "Registration rejected by PlayStation. Verify PIN and PSN ID."
+            )
         store.upsert({"ip": payload.ip, "psn_user": payload.psn_id})
         return {"ok": True, "message": "Console paired successfully"}
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        logger.exception("Pair failed for %s", payload.ip)
+        raise HTTPException(
+            status_code=400, detail=str(exc) or exc.__class__.__name__
+        )
 
 
 @app.post("/api/webrtc/offer")
@@ -174,7 +191,9 @@ async def webrtc_offer(offer: OfferIn):
             pcs.discard(pc)
             sessions.pop(pc, None)
 
-    await pc.setRemoteDescription(RTCSessionDescription(sdp=offer.sdp, type=offer.type))
+    await pc.setRemoteDescription(
+        RTCSessionDescription(sdp=offer.sdp, type=offer.type)
+    )
     answer = await pc.createAnswer()
     await pc.setLocalDescription(answer)
     return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
