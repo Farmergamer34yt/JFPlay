@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JFPlay // Remote Play Console</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #111827;
+      --panel-2: #1a2333;
+      --border: #263248;
+      --text: #e5edf7;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: grid;
+      grid-template-columns: 290px 1fr;
+      overflow: hidden;
+    }
+    aside {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 16px;
+      gap: 14px;
+    }
+    .brand {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand h1 { font-size: 1.05rem; letter-spacing: 0.08em; color: var(--accent); }
+    .btn {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 11px;
+      font-size: 0.8rem;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn-primary { background: #0284c7; border-color: #0ea5e9; }
+    .btn-danger { background: #7f1d1d; border-color: #ef4444; }
+    .console-list { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex: 1; }
+    .card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .card.active { border-color: var(--accent); }
+    .card-head { display: flex; justify-content: space-between; align-items: center; }
+    .pill {
+      font-size: 0.7rem;
+      padding: 2px 7px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      font-weight: 600;
+    }
+    .pill.awake { background: rgba(34,197,94,.18); color: var(--ok); }
+    .pill.standby { background: rgba(245,158,11,.18); color: var(--warn); }
+    .pill.offline { background: rgba(239,68,68,.18); color: var(--danger); }
+    .meta { font-size: 0.75rem; color: var(--muted); font-family: ui-monospace, monospace; }
+    .card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    main {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      position: relative;
+    }
+    .toolbar {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .quick-keys { display: flex; gap: 6px; flex-wrap: wrap; }
+    .viewport {
+      flex: 1;
+      background: #05070b;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+    .telemetry {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      width: 245px;
+      background: rgba(17, 24, 39, 0.88);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 0.75rem;
+      font-family: ui-monospace, monospace;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .telemetry-row { display: flex; justify-content: space-between; color: var(--muted); }
+    .telemetry-row span:last-child { color: var(--text); }
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+      display: none; align-items: center; justify-content: center; z-index: 50;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      width: 360px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .modal input, .modal select {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+    }
+    .modal label { font-size: 0.78rem; color: var(--muted); display: block; margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <h1>JFPLAY // PS</h1>
+      <button class="btn btn-primary" onclick="openAddModal()">+ Console</button>
+    </div>
+    <div id="consoleList" class="console-list"></div>
+    <button class="btn" onclick="loadConsoles()">Refresh Status</button>
+  </aside>
+
+  <main>
+    <div class="toolbar">
+      <div class="quick-keys">
+        <button class="btn" onclick="tapButton('PS')">PS Home</button>
+        <button class="btn" onclick="tapButton('TOUCHPAD')">Touchpad</button>
+        <button class="btn" onclick="tapButton('SHARE')">Create / Share</button>
+        <button class="btn" onclick="tapButton('OPTIONS')">Options</button>
+      </div>
+      <div class="quick-keys">
+        <button class="btn" onclick="toggleTelemetry()">Telemetry</button>
+        <button class="btn" onclick="toggleFullscreen()">Fullscreen</button>
+        <button class="btn btn-danger" onclick="disconnectStream()">Disconnect</button>
+      </div>
+    </div>
+
+    <div class="viewport" id="viewport">
+      <video id="streamVideo" autoplay playsinline></video>
+      <div class="telemetry" id="telemetryBox">
+        <strong style="color:var(--accent)">LIVE TELEMETRY</strong>
+        <div class="telemetry-row"><span>State</span><span id="statState">Idle</span></div>
+        <div class="telemetry-row"><span>Video FPS</span><span id="statFps">0</span></div>
+        <div class="telemetry-row"><span>RTT</span><span id="statRtt">-- ms</span></div>
+        <div class="telemetry-row"><span>Gamepad</span><span id="statPad">None (WASD active)</span></div>
+        <div class="telemetry-row"><span>L-Stick</span><span id="statStick">0.00, 0.00</span></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Add Console Modal -->
+  <div class="modal-bg" id="addModal">
+    <div class="modal">
+      <h3>Add PlayStation</h3>
+      <div><label>Name</label><input id="cName" placeholder="Living Room PS5" /></div>
+      <div><label>LAN IP Address</label><input id="cIp" placeholder="192.168.1.50" /></div>
+      <div>
+        <label>Console Type</label>
+        <select id="cType"><option value="PS5">PS5</option><option value="PS4">PS4</option></select>
+      </div>
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button class="btn" onclick="closeModals()">Cancel</button>
+        <button class="btn btn-primary" onclick="saveConsole()">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pair Console Modal -->
+  <div class="modal-bg" id="pairModal">
+    <div class="modal">
+      <h3>Pair Console (8-Digit PIN)</h3>
+      <p class="meta">On your PlayStation: Settings → System → Remote Play → Link Device</p>
+      <input type="hidden" id="pIp" />
+      <div><label>PSN Account ID (Base64 / Username)</label><input id="pPsn" placeholder="Your PSN ID" /></div>
+      <div><label>8-Digit PIN</label><input id="pPin" placeholder="12345678" maxlength="8" /></div>
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button class="btn" onclick="closeModals()">Cancel</button>
+        <button class="btn btn-primary" onclick="submitPair()">Pair</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let pc = null;
+    let dc = null;
+    let activeIp = null;
+    let statsTimer = null;
+    const keysDown = new Set();
+
+    // Standard Gamepad button index -> PlayStation button name
+    const PAD_MAP = {
+      0: "CROSS", 1: "CIRCLE", 2: "SQUARE", 3: "TRIANGLE",
+      4: "L1", 5: "R1", 6: "L2", 7: "R2",
+      8: "SHARE", 9: "OPTIONS", 10: "L3", 11: "R3",
+      12: "UP", 13: "DOWN", 14: "LEFT", 15: "RIGHT", 16: "PS"
+    };
+
+    window.addEventListener("keydown", (e) => keysDown.add(e.code));
+    window.addEventListener("keyup", (e) => keysDown.delete(e.code));
+
+    async function loadConsoles() {
+      const res = await fetch("/api/consoles");
+      const list = await res.json();
+      const el = document.getElementById("consoleList");
+      el.innerHTML = list.map(c => `
+        <div class="card ${activeIp === c.ip ? 'active' : ''}">
+          <div class="card-head">
+            <strong>${c.name}</strong>
+            <span class="pill ${c.status}">${c.status}</span>
+          </div>
+          <div class="meta">${c.console_type} • ${c.ip}</div>
+          <div class="card-actions">
+            <button class="btn btn-primary" onclick="connectStream('${c.ip}')">Connect</button>
+            ${c.ip !== 'test-pattern' ? `
+              <button class="btn" onclick="wakeConsole('${c.ip}')">Wake</button>
+              <button class="btn" onclick="openPairModal('${c.ip}')">Pair</button>
+              <button class="btn btn-danger" onclick="deleteConsole('${c.ip}')">✕</button>
+            ` : ''}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    async function connectStream(ip) {
+      await disconnectStream();
+      activeIp = ip;
+      document.getElementById("statState").textContent = "Connecting...";
+      loadConsoles();
+
+      pc = new RTCPeerConnection();
+      dc = pc.createDataChannel("gamepad", { ordered: false, maxRetransmits: 0 });
+      pc.addTransceiver("video", { direction: "recvonly" });
+
+      pc.ontrack = (evt) => {
+        document.getElementById("streamVideo").srcObject = evt.streams[0];
+      };
+      pc.onconnectionstatechange = () => {
+        document.getElementById("statState").textContent = pc.connectionState;
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      const res = await fetch("/api/webrtc/offer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type, ip })
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        alert("Stream error: " + (err.detail || res.statusText));
+        await disconnectStream();
+        return;
+      }
+
+      const answer = await res.json();
+      await pc.setRemoteDescription(answer);
+      startTelemetry();
+    }
+
+    async function disconnectStream() {
+      if (statsTimer) clearInterval(statsTimer);
+      if (dc) { dc.close(); dc = null; }
+      if (pc) { pc.close(); pc = null; }
+      document.getElementById("streamVideo").srcObject = null;
+      document.getElementById("statState").textContent = "Idle";
+      activeIp = null;
+      loadConsoles();
+    }
+
+    function startTelemetry() {
+      if (statsTimer) clearInterval(statsTimer);
+      statsTimer = setInterval(async () => {
+        if (!pc) return;
+        const stats = await pc.getStats();
+        stats.forEach((report) => {
+          if (report.type === "inbound-rtp" && report.kind === "video") {
+            document.getElementById("statFps").textContent = report.framesPerSecond ?? 0;
+          }
+          if (report.type === "candidate-pair" && report.state === "succeeded" && report.currentRoundTripTime) {
+            document.getElementById("statRtt").textContent = `${Math.round(report.currentRoundTripTime * 1000)} ms`;
+          }
+        });
+      }, 500);
+    }
+
+    function pollInputs() {
+      let lx = 0, ly = 0, rx = 0, ry = 0;
+      const buttons = {};
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const pad = pads.find(p => p && p.connected);
+
+      if (pad) {
+        document.getElementById("statPad").textContent = pad.id.slice(0, 18);
+        lx = Math.abs(pad.axes[0]) > 0.08 ? pad.axes[0] : 0;
+        ly = Math.abs(pad.axes[1]) > 0.08 ? pad.axes[1] : 0;
+        rx = Math.abs(pad.axes[2]) > 0.08 ? pad.axes[2] : 0;
+        ry = Math.abs(pad.axes[3]) > 0.08 ? pad.axes[3] : 0;
+        Object.entries(PAD_MAP).forEach(([idx, name]) => {
+          if (pad.buttons[idx]) buttons[name] = pad.buttons[idx].pressed;
+        });
+      } else {
+        document.getElementById("statPad").textContent = "Keyboard (WASD)";
+        if (keysDown.has("KeyA")) lx = -1;
+        if (keysDown.has("KeyD")) lx = 1;
+        if (keysDown.has("KeyW")) ly = -1;
+        if (keysDown.has("KeyS")) ly = 1;
+        buttons.CROSS = keysDown.has("Space") || keysDown.has("Enter");
+        buttons.CIRCLE = keysDown.has("Escape") || keysDown.has("Backspace");
+      }
+
+      document.getElementById("statStick").textContent = `${lx.toFixed(2)}, ${ly.toFixed(2)}`;
+
+      if (dc && dc.readyState === "open") {
+        dc.send(JSON.stringify({ lx, ly, rx, ry, buttons }));
+      }
+      requestAnimationFrame(pollInputs);
+    }
+
+    function tapButton(name) {
+      if (!dc || dc.readyState !== "open") return;
+      dc.send(JSON.stringify({ lx: 0, ly: 0, rx: 0, ry: 0, buttons: { [name]: true } }));
+      setTimeout(() => {
+        if (dc && dc.readyState === "open") {
+          dc.send(JSON.stringify({ lx: 0, ly: 0, rx: 0, ry: 0, buttons: { [name]: false } }));
+        }
+      }, 90);
+    }
+
+    function openAddModal() { document.getElementById("addModal").classList.add("open"); }
+    function openPairModal(ip) {
+      document.getElementById("pIp").value = ip;
+      document.getElementById("pairModal").classList.add("open");
+    }
+    function closeModals() {
+      document.querySelectorAll(".modal-bg").forEach(m => m.classList.remove("open"));
+    }
+
+    async function saveConsole() {
+      await fetch("/api/consoles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: document.getElementById("cName").value || "PlayStation",
+          ip: document.getElementById("cIp").value.trim(),
+          console_type: document.getElementById("cType").value
+        })
+      });
+      closeModals();
+      loadConsoles();
+    }
+
+    async function submitPair() {
+      const res = await fetch("/api/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ip: document.getElementById("pIp").value,
+          psn_id: document.getElementById("pPsn").value.trim(),
+          pin: document.getElementById("pPin").value.trim()
+        })
+      });
+      const data = await res.json();
+      alert(data.message || data.detail);
+      closeModals();
+      loadConsoles();
+    }
+
+    async function wakeConsole(ip) {
+      const res = await fetch(`/api/wake/${ip}`, { method: "POST" });
+      const data = await res.json();
+      alert(data.message || data.detail);
+    }
+
+    async function deleteConsole(ip) {
+      await fetch(`/api/consoles/${ip}`, { method: "DELETE" });
+      loadConsoles();
+    }
+
+    function toggleTelemetry() {
+      const box = document.getElementById("telemetryBox");
+      box.style.display = box.style.display === "none" ? "flex" : "none";
+    }
+
+    function toggleFullscreen() {
+      const vp = document.getElementById("viewport");
+      if (!document.fullscreenElement) vp.requestFullscreen();
+      else document.exitFullscreen();
+    }
+
+    loadConsoles();
+    requestAnimationFrame(pollInputs);
+  </script>
+</body>
+</html>
