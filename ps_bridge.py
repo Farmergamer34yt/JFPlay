@@ -10,14 +10,26 @@ from typing import Any, Dict, List, Optional
 
 import av
 import numpy as np
+import pyee
 from aiortc import MediaStreamTrack
 
+# Compatibility shim: pyremoteplay 0.7.6 expects ExecutorEventEmitter on top-level pyee,
+# while newer pyee versions (pulled in by aiortc) moved it to pyee.executor.
+if not hasattr(pyee, "ExecutorEventEmitter"):
+    try:
+        from pyee.executor import ExecutorEventEmitter
+    except ImportError:
+        from pyee.asyncio import AsyncIOEventEmitter as ExecutorEventEmitter
+    pyee.ExecutorEventEmitter = ExecutorEventEmitter
+
+PYREMOTEPLAY_ERROR = ""
 try:
     from pyremoteplay import RPDevice
     from pyremoteplay.receiver import QueueReceiver
     HAS_PYREMOTEPLAY = True
-except ImportError:
+except Exception as exc:
     HAS_PYREMOTEPLAY = False
+    PYREMOTEPLAY_ERROR = str(exc)
 
 logger = logging.getLogger("jfplay.bridge")
 
@@ -173,7 +185,7 @@ class PlayStationSession:
             return
 
         if not HAS_PYREMOTEPLAY:
-            raise RuntimeError("pyremoteplay is not installed in this container.")
+            raise RuntimeError(f"pyremoteplay import failed: {PYREMOTEPLAY_ERROR}")
 
         ip = self.console["ip"]
         psn_user = self.console.get("psn_user")
