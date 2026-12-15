@@ -1,5 +1,6 @@
 import asyncio
 import fractions
+import inspect
 import json
 import logging
 import os
@@ -22,10 +23,34 @@ if not hasattr(pyee, "ExecutorEventEmitter"):
         from pyee.asyncio import AsyncIOEventEmitter as ExecutorEventEmitter
     pyee.ExecutorEventEmitter = ExecutorEventEmitter
 
+PS5_CLIENT_VERSION = int(os.getenv("PS5_CLIENT_VERSION", "12"))
+
 PYREMOTEPLAY_ERROR = ""
 try:
-    from pyremoteplay import RPDevice
+    from pyremoteplay import RPDevice, protobuf as _rp_protobuf
     from pyremoteplay.receiver import QueueReceiver
+
+    # Patch Takion BIG payload client_version so modern PS5 firmware accepts the handshake
+    for _obj in [_rp_protobuf, *vars(_rp_protobuf).values()]:
+        if isinstance(_obj, type) or _obj is _rp_protobuf:
+            _orig = getattr(_obj, "big_payload", None)
+            if callable(_orig):
+                _sig = inspect.signature(_orig)
+
+                def _make_wrapper(fn, sig, is_cls):
+                    def _wrapped(*args, **kwargs):
+                        bound = sig.bind_partial(*args, **kwargs)
+                        bound.arguments["client_version"] = PS5_CLIENT_VERSION
+                        return fn(*bound.args, **bound.kwargs)
+
+                    return staticmethod(_wrapped) if is_cls else _wrapped
+
+                setattr(
+                    _obj,
+                    "big_payload",
+                    _make_wrapper(_orig, _sig, isinstance(_obj, type)),
+                )
+
     HAS_PYREMOTEPLAY = True
 except Exception as exc:
     HAS_PYREMOTEPLAY = False
