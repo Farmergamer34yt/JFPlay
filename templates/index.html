@@ -33,7 +33,7 @@
       display: flex;
       flex-direction: column;
       padding: 16px;
-      gap: 14px;
+      gap: 12px;
     }
     .brand {
       display: flex;
@@ -43,6 +43,17 @@
       border-bottom: 1px solid var(--border);
     }
     .brand h1 { font-size: 1.05rem; letter-spacing: 0.08em; color: var(--accent); }
+    .psn-bar {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.78rem;
+    }
     .btn {
       background: var(--panel-2);
       color: var(--text);
@@ -139,7 +150,7 @@
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 20px;
-      width: 360px;
+      width: 400px;
       display: flex;
       flex-direction: column;
       gap: 12px;
@@ -161,6 +172,15 @@
       <h1>JFPLAY // PS</h1>
       <button class="btn btn-primary" onclick="openAddModal()">+ Console</button>
     </div>
+
+    <div class="psn-bar">
+      <div>
+        <div class="meta">PSN ACCOUNT</div>
+        <strong id="psnStatus">Not signed in</strong>
+      </div>
+      <button class="btn btn-primary" onclick="openPsnModal()">Sign In</button>
+    </div>
+
     <div id="consoleList" class="console-list"></div>
     <button class="btn" onclick="loadConsoles()">Refresh Status</button>
   </aside>
@@ -193,12 +213,31 @@
     </div>
   </main>
 
+  <!-- Sign in to PSN Modal -->
+  <div class="modal-bg" id="psnModal">
+    <div class="modal">
+      <h3>Sign in to PlayStation Network</h3>
+      <p class="meta">1. Click below to open Sony's official login page in a new tab.<br>
+      2. Sign in until you reach a blank page that says "redirect".<br>
+      3. Copy the ENTIRE URL from that tab's address bar and paste it below.</p>
+      <button class="btn btn-primary" onclick="openSonyLogin()">1. Open Sony Login Page ↗</button>
+      <div>
+        <label>2. Paste Redirect URL</label>
+        <input id="psnRedirectUrl" placeholder="https://remoteplay.dl.playstation.net/remoteplay/redirect?code=..." />
+      </div>
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button class="btn" onclick="closeModals()">Cancel</button>
+        <button class="btn btn-primary" onclick="submitPsnLogin()">Save PSN Account</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Add Console Modal -->
   <div class="modal-bg" id="addModal">
     <div class="modal">
       <h3>Add PlayStation</h3>
       <div><label>Name</label><input id="cName" placeholder="Living Room PS5" /></div>
-      <div><label>LAN IP Address</label><input id="cIp" placeholder="192.168.1.50" /></div>
+      <div><label>LAN IP Address</label><input id="cIp" placeholder="10.0.0.4" /></div>
       <div>
         <label>Console Type</label>
         <select id="cType"><option value="PS5">PS5</option><option value="PS4">PS4</option></select>
@@ -210,14 +249,20 @@
     </div>
   </div>
 
-  <!-- Pair Console Modal -->
+  <!-- Pair Console Modal (8-Digit PIN Only) -->
   <div class="modal-bg" id="pairModal">
     <div class="modal">
       <h3>Pair Console (8-Digit PIN)</h3>
       <p class="meta">On your PlayStation: Settings → System → Remote Play → Link Device</p>
       <input type="hidden" id="pIp" />
-      <div><label>PSN Account ID (Base64 / Username)</label><input id="pPsn" placeholder="Your PSN ID" /></div>
-      <div><label>8-Digit PIN</label><input id="pPin" placeholder="12345678" maxlength="8" /></div>
+      <div>
+        <label>PSN Account</label>
+        <select id="pUser"></select>
+      </div>
+      <div>
+        <label>8-Digit PIN</label>
+        <input id="pPin" placeholder="12345678" maxlength="8" />
+      </div>
       <div style="display:flex; gap:8px; justify-content:flex-end;">
         <button class="btn" onclick="closeModals()">Cancel</button>
         <button class="btn btn-primary" onclick="submitPair()">Pair</button>
@@ -230,9 +275,9 @@
     let dc = null;
     let activeIp = null;
     let statsTimer = null;
+    let savedProfiles = [];
     const keysDown = new Set();
 
-    // Standard Gamepad button index -> PlayStation button name
     const PAD_MAP = {
       0: "CROSS", 1: "CIRCLE", 2: "SQUARE", 3: "TRIANGLE",
       4: "L1", 5: "R1", 6: "L2", 7: "R2",
@@ -242,6 +287,14 @@
 
     window.addEventListener("keydown", (e) => keysDown.add(e.code));
     window.addEventListener("keyup", (e) => keysDown.delete(e.code));
+
+    async function loadProfiles() {
+      const res = await fetch("/api/psn/profiles");
+      const data = await res.json();
+      savedProfiles = data.profiles || [];
+      document.getElementById("psnStatus").textContent =
+        savedProfiles.length ? savedProfiles[0] : "Not signed in";
+    }
 
     async function loadConsoles() {
       const res = await fetch("/api/consoles");
@@ -264,6 +317,29 @@
           </div>
         </div>
       `).join("");
+    }
+
+    async function openSonyLogin() {
+      const res = await fetch("/api/psn/login-url");
+      const data = await res.json();
+      if (data.url) window.open(data.url, "_blank", "noopener");
+      else alert(data.detail || "Could not get Sony login URL");
+    }
+
+    async function submitPsnLogin() {
+      const redirect_url = document.getElementById("psnRedirectUrl").value.trim();
+      const res = await fetch("/api/psn/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ redirect_url })
+      });
+      const data = await res.json();
+      alert(data.message || data.detail);
+      if (res.ok) {
+        document.getElementById("psnRedirectUrl").value = "";
+        closeModals();
+        loadProfiles();
+      }
     }
 
     async function connectStream(ip) {
@@ -356,7 +432,6 @@
       }
 
       document.getElementById("statStick").textContent = `${lx.toFixed(2)}, ${ly.toFixed(2)}`;
-
       if (dc && dc.readyState === "open") {
         dc.send(JSON.stringify({ lx, ly, rx, ry, buttons }));
       }
@@ -373,9 +448,18 @@
       }, 90);
     }
 
+    function openPsnModal() { document.getElementById("psnModal").classList.add("open"); }
     function openAddModal() { document.getElementById("addModal").classList.add("open"); }
     function openPairModal(ip) {
+      if (!savedProfiles.length) {
+        alert("Sign in to your PSN account in the sidebar first.");
+        openPsnModal();
+        return;
+      }
       document.getElementById("pIp").value = ip;
+      document.getElementById("pPin").value = "";
+      document.getElementById("pUser").innerHTML = savedProfiles
+        .map(u => `<option value="${u}">${u}</option>`).join("");
       document.getElementById("pairModal").classList.add("open");
     }
     function closeModals() {
@@ -402,14 +486,16 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ip: document.getElementById("pIp").value,
-          psn_id: document.getElementById("pPsn").value.trim(),
+          psn_user: document.getElementById("pUser").value,
           pin: document.getElementById("pPin").value.trim()
         })
       });
       const data = await res.json();
       alert(data.message || data.detail);
-      closeModals();
-      loadConsoles();
+      if (res.ok) {
+        closeModals();
+        loadConsoles();
+      }
     }
 
     async function wakeConsole(ip) {
@@ -434,6 +520,7 @@
       else document.exitFullscreen();
     }
 
+    loadProfiles();
     loadConsoles();
     requestAnimationFrame(pollInputs);
   </script>
