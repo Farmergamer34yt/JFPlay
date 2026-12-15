@@ -1,0 +1,13 @@
+services:
+  jfplay:
+    build: .
+    container_name: jfplay
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - PORT=8443
+      - DATA_DIR=/data
+      - DEFAULT_FPS=60
+      - DEFAULT_RESOLUTION=1080p
+    volumes:
+      - ./data:/data
