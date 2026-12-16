@@ -109,7 +109,6 @@ async def psn_login(payload: PsnLoginIn):
         if not account:
             raise RuntimeError("Sony rejected the redirect URL (it may have expired—try signing in again).")
 
-        # Extract username and Base64 account ID from pyremoteplay's OAuth response
         user_name = (
             account.get("online_id")
             or account.get("name")
@@ -232,9 +231,25 @@ async def webrtc_offer(offer: OfferIn):
         raise HTTPException(status_code=500, detail=str(exc))
 
     pc.addTrack(session.video_track)
+    pc.addTrack(session.audio_track)
 
     @pc.on("datachannel")
     def on_datachannel(channel):
+        def send_rumble(strong: float, weak: float, duration: int):
+            if channel.readyState == "open":
+                channel.send(
+                    json.dumps(
+                        {
+                            "type": "rumble",
+                            "strong": strong,
+                            "weak": weak,
+                            "duration": duration,
+                        }
+                    )
+                )
+
+        session.set_rumble_callback(send_rumble)
+
         @channel.on("message")
         def on_message(message):
             try:
