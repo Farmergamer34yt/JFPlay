@@ -857,12 +857,16 @@
     }
 
     async function disconnectStream() {
+      const ipToClose = activeIp;
       if (statsTimer) clearInterval(statsTimer);
       if (dc) { dc.close(); dc = null; }
       if (pc) { pc.close(); pc = null; }
       videoEl.srcObject = null;
       document.getElementById("statState").textContent = "Idle";
       activeIp = null;
+      if (ipToClose && ipToClose !== "test-pattern") {
+        await fetch(`/api/disconnect/${ipToClose}`, { method: "POST" }).catch(() => {});
+      }
       loadConsoles();
     }
 
