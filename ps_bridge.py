@@ -7,7 +7,7 @@ import os
 import socket
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import av
 import numpy as np
@@ -147,14 +147,14 @@ class TestPatternVideoTrack(MediaStreamTrack):
         self.fps = fps
         self.width = width
         self.height = height
-        self._start = time.time()
+        self._start = time.monotonic()
         self._pts = 0
         self.last_input: Dict[str, Any] = {}
 
     async def recv(self) -> av.VideoFrame:
         self._pts += 1
         target_time = self._start + (self._pts / self.fps)
-        wait = target_time - time.time()
+        wait = target_time - time.monotonic()
         if wait > 0:
             await asyncio.sleep(wait)
 
@@ -178,55 +178,136 @@ class TestPatternVideoTrack(MediaStreamTrack):
         return frame
 
 
+class SilenceAudioTrack(MediaStreamTrack):
+    """Silent 48kHz stereo track used for Test Pattern mode."""
+    kind = "audio"
+
+    def __init__(self):
+        super().__init__()
+        self._pts = 0
+        self._start = time.monotonic()
+
+    async def recv(self) -> av.AudioFrame:
+        self._pts += 960
+        wait = (self._start + self._pts / 48000.0) - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        samples = np.zeros((1, 960 * 2), dtype=np.int16)
+        frame = av.AudioFrame.from_ndarray(samples, format="s16", layout="stereo")
+        frame.sample_rate = 48000
+        frame.pts = self._pts
+        frame.time_base = fractions.Fraction(1, 48000)
+        return frame
+
+
 class RemotePlayVideoTrack(MediaStreamTrack):
-    """Bridges decoded pyremoteplay video frames into a WebRTC MediaStreamTrack."""
+    """Low-latency WebRTC video track using a real-time 90kHz clock."""
     kind = "video"
 
-    def __init__(self, frame_queue: asyncio.Queue, fps: int = 60):
+    def __init__(self, frame_queue: asyncio.Queue):
         super().__init__()
         self.frame_queue = frame_queue
-        self.fps = fps
-        self._pts = 0
+        self._start: Optional[float] = None
 
     async def recv(self) -> av.VideoFrame:
         frame = await self.frame_queue.get()
         if frame.format.name != "yuv420p":
             frame = frame.reformat(format="yuv420p")
-        self._pts += 1
+        now = time.monotonic()
+        if self._start is None:
+            self._start = now
+        frame.pts = int((now - self._start) * 90000)
+        frame.time_base = fractions.Fraction(1, 90000)
+        return frame
+
+
+class RemotePlayAudioTrack(MediaStreamTrack):
+    """Bridges resampled 48kHz stereo 20ms audio chunks into WebRTC Opus."""
+    kind = "audio"
+
+    def __init__(self, audio_queue: asyncio.Queue):
+        super().__init__()
+        self.audio_queue = audio_queue
+        self._pts = 0
+
+    async def recv(self) -> av.AudioFrame:
+        try:
+            frame = await asyncio.wait_for(self.audio_queue.get(), timeout=0.05)
+        except asyncio.TimeoutError:
+            samples = np.zeros((1, 960 * 2), dtype=np.int16)
+            frame = av.AudioFrame.from_ndarray(samples, format="s16", layout="stereo")
+            frame.sample_rate = 48000
+
         frame.pts = self._pts
-        frame.time_base = fractions.Fraction(1, self.fps)
+        frame.time_base = fractions.Fraction(1, 48000)
+        self._pts += frame.samples
         return frame
 
 
 if HAS_PYREMOTEPLAY:
     class WebRTCReceiver(QueueReceiver):
-        """Event-driven receiver that pushes decoded frames straight into asyncio.Queue."""
+        """Event-driven A/V receiver pushing low-latency frames straight into asyncio queues."""
 
-        def __init__(self, loop: asyncio.AbstractEventLoop, frame_queue: asyncio.Queue):
+        def __init__(
+            self,
+            loop: asyncio.AbstractEventLoop,
+            video_queue: asyncio.Queue,
+            audio_queue: asyncio.Queue,
+        ):
             super().__init__(max_frames=2)
             self._loop = loop
-            self._frame_queue = frame_queue
-            self._frames_received = 0
+            self._video_queue = video_queue
+            self._audio_queue = audio_queue
+            self._video_frames = 0
+            self._audio_frames = 0
+            self._resampler = av.AudioResampler(
+                format="s16", layout="stereo", rate=48000
+            )
+            self._fifo = av.AudioFifo()
 
         def handle_video(self, frame: av.VideoFrame) -> None:
-            self._frames_received += 1
-            if self._frames_received == 1:
+            self._video_frames += 1
+            if self._video_frames == 1:
                 logger.info(
                     "First PS5 video frame received: %sx%s (%s)",
                     frame.width,
                     frame.height,
                     frame.format.name,
                 )
-            self._loop.call_soon_threadsafe(self._enqueue, frame)
+            self._loop.call_soon_threadsafe(self._enqueue_drop_oldest, self._video_queue, frame)
 
-        def _enqueue(self, frame: av.VideoFrame) -> None:
-            if self._frame_queue.full():
+        def handle_audio(self, frame: av.AudioFrame) -> None:
+            try:
+                self._audio_frames += 1
+                if self._audio_frames == 1:
+                    logger.info(
+                        "First PS5 audio frame received: %sHz %s (%s)",
+                        frame.sample_rate,
+                        frame.layout.name,
+                        frame.format.name,
+                    )
+                for resampled in self._resampler.resample(frame):
+                    resampled.pts = None
+                    self._fifo.write(resampled)
+                while self._fifo.samples >= 960:
+                    chunk = self._fifo.read(960)
+                    if chunk is not None:
+                        self._loop.call_soon_threadsafe(
+                            self._enqueue_drop_oldest, self._audio_queue, chunk
+                        )
+            except Exception as exc:
+                if self._audio_frames % 200 == 1:
+                    logger.warning("Audio resample error: %s", exc)
+
+        @staticmethod
+        def _enqueue_drop_oldest(queue: asyncio.Queue, item: Any) -> None:
+            if queue.full():
                 try:
-                    self._frame_queue.get_nowait()
+                    queue.get_nowait()
                 except asyncio.QueueEmpty:
                     pass
             try:
-                self._frame_queue.put_nowait(frame)
+                queue.put_nowait(item)
             except asyncio.QueueFull:
                 pass
 
@@ -237,15 +318,38 @@ class PlayStationSession:
     def __init__(self, console: Dict[str, Any]):
         self.console = console
         self.device: Any = None
-        self.frame_queue: asyncio.Queue = asyncio.Queue(maxsize=4)
+        self.video_queue: asyncio.Queue = asyncio.Queue(maxsize=2)
+        self.audio_queue: asyncio.Queue = asyncio.Queue(maxsize=8)
         self.is_test = console.get("ip") == "test-pattern"
         self.video_track: MediaStreamTrack = (
-            TestPatternVideoTrack() if self.is_test else RemotePlayVideoTrack(self.frame_queue)
+            TestPatternVideoTrack()
+            if self.is_test
+            else RemotePlayVideoTrack(self.video_queue)
+        )
+        self.audio_track: MediaStreamTrack = (
+            SilenceAudioTrack()
+            if self.is_test
+            else RemotePlayAudioTrack(self.audio_queue)
         )
         self.input_packets = 0
         self.last_input: Dict[str, Any] = {}
         self._prev_buttons: Dict[str, bool] = {}
+        self._rumble_callback: Optional[Callable[[float, float, int], None]] = None
         self._active = False
+
+    def set_rumble_callback(self, cb: Callable[[float, float, int], None]) -> None:
+        self._rumble_callback = cb
+
+    def _emit_rumble(self, strong: float, weak: float, duration: int = 250) -> None:
+        if self._rumble_callback:
+            try:
+                self._rumble_callback(
+                    max(0.0, min(1.0, float(strong))),
+                    max(0.0, min(1.0, float(weak))),
+                    int(duration),
+                )
+            except Exception:
+                pass
 
     async def start(self) -> None:
         self._active = True
@@ -268,13 +372,30 @@ class PlayStationSession:
             await asyncio.sleep(5)
 
         loop = asyncio.get_running_loop()
-        receiver = WebRTCReceiver(loop, self.frame_queue)
+        receiver = WebRTCReceiver(loop, self.video_queue, self.audio_queue)
         self.device.create_session(
             psn_user,
             receiver=receiver,
             resolution=self.console.get("resolution", "1080p"),
             fps=int(self.console.get("fps", 60)),
         )
+
+        # Hook rumble/feedback events if emitted by pyremoteplay's session
+        session = getattr(self.device, "session", None)
+        events = getattr(session, "events", None)
+        if events and hasattr(events, "on"):
+            def _on_rumble(*args, **kwargs):
+                strong = kwargs.get("big", kwargs.get("strong", args[0] if len(args) > 0 else 0))
+                weak = kwargs.get("small", kwargs.get("weak", args[1] if len(args) > 1 else 0))
+                if strong > 1:
+                    strong = strong / 255.0
+                if weak > 1:
+                    weak = weak / 255.0
+                loop.call_soon_threadsafe(self._emit_rumble, strong, weak, 250)
+
+            for ev_name in ("rumble", "feedback"):
+                events.on(ev_name, _on_rumble)
+
         await self.device.connect()
 
         if getattr(self.device, "controller", None):
