@@ -244,6 +244,7 @@ class PlayStationSession:
         )
         self.input_packets = 0
         self.last_input: Dict[str, Any] = {}
+        self._prev_buttons: Dict[str, bool] = {}
         self._active = False
 
     async def start(self) -> None:
@@ -276,6 +277,10 @@ class PlayStationSession:
         )
         await self.device.connect()
 
+        if getattr(self.device, "controller", None):
+            self.device.controller.start()
+            logger.info("Controller worker started")
+
     def apply_input(self, state: Dict[str, Any]) -> None:
         self.input_packets += 1
         self.last_input = state
@@ -289,19 +294,33 @@ class PlayStationSession:
 
         ctrl = self.device.controller
         try:
-            ctrl.stick("left", float(state.get("lx", 0.0)), float(state.get("ly", 0.0)))
-            ctrl.stick("right", float(state.get("rx", 0.0)), float(state.get("ry", 0.0)))
+            lx = float(state.get("lx", 0.0))
+            ly = float(state.get("ly", 0.0))
+            rx = float(state.get("rx", 0.0))
+            ry = float(state.get("ry", 0.0))
+
+            ctrl.stick("left", point=(lx, ly))
+            ctrl.stick("right", point=(rx, ry))
+
             buttons = state.get("buttons", {})
             for name, pressed in buttons.items():
-                ctrl.button(name, "press" if pressed else "release")
-            ctrl.update_sticks()
+                pressed_bool = bool(pressed)
+                if self._prev_buttons.get(name, False) != pressed_bool:
+                    ctrl.button(name, "press" if pressed_bool else "release")
+                    self._prev_buttons[name] = pressed_bool
+
+            if not getattr(ctrl, "running", False):
+                ctrl.update_sticks()
         except Exception as exc:
-            logger.debug("Controller update error: %s", exc)
+            if self.input_packets % 60 == 1:
+                logger.warning("Controller update error: %s", exc)
 
     async def stop(self) -> None:
         self._active = False
         if self.device:
             try:
+                if getattr(self.device, "controller", None):
+                    self.device.controller.stop()
                 self.device.disconnect()
             except Exception:
                 pass
