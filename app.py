@@ -3,7 +3,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Dict, Optional, Set
+from typing import Any, Dict, Optional, Set
 
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from fastapi import FastAPI, HTTPException, Request
@@ -53,6 +53,7 @@ class ConsoleIn(BaseModel):
     psn_user: str = ""
     resolution: str = "1080p"
     fps: int = 60
+    quality: str = "default"
 
 
 class PsnLoginIn(BaseModel):
@@ -69,6 +70,7 @@ class OfferIn(BaseModel):
     sdp: str
     type: str
     ip: str
+    stream_config: Optional[Dict[str, Any]] = None
 
 
 def _require_pyremoteplay():
@@ -145,6 +147,7 @@ async def list_consoles():
             "psn_user": "local",
             "resolution": "720p",
             "fps": 60,
+            "quality": "default",
             "status": "awake",
         },
     )
@@ -219,7 +222,7 @@ async def webrtc_offer(offer: OfferIn):
 
     pc = RTCPeerConnection()
     pcs.add(pc)
-    session = PlayStationSession(console)
+    session = PlayStationSession(console, stream_config=offer.stream_config)
     sessions[pc] = session
 
     try:
