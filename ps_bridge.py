@@ -253,8 +253,9 @@ if HAS_PYREMOTEPLAY:
             loop: asyncio.AbstractEventLoop,
             video_queue: asyncio.Queue,
             audio_queue: asyncio.Queue,
+            max_frames: int = 2,
         ):
-            super().__init__(max_frames=2)
+            super().__init__(max_frames=max(1, max_frames))
             self._loop = loop
             self._video_queue = video_queue
             self._audio_queue = audio_queue
@@ -315,14 +316,17 @@ if HAS_PYREMOTEPLAY:
 class PlayStationSession:
     """Manages one active browser-to-PlayStation (or test) streaming session."""
 
-    def __init__(self, console: Dict[str, Any]):
+    def __init__(self, console: Dict[str, Any], stream_config: Optional[Dict[str, Any]] = None):
         self.console = console
+        self.stream_config = stream_config or {}
         self.device: Any = None
-        self.video_queue: asyncio.Queue = asyncio.Queue(maxsize=2)
-        self.audio_queue: asyncio.Queue = asyncio.Queue(maxsize=8)
+        v_buf = max(1, min(4, int(self.stream_config.get("video_buffer", 2))))
+        a_buf = max(2, min(16, int(self.stream_config.get("audio_buffer", 6))))
+        self.video_queue: asyncio.Queue = asyncio.Queue(maxsize=v_buf)
+        self.audio_queue: asyncio.Queue = asyncio.Queue(maxsize=a_buf)
         self.is_test = console.get("ip") == "test-pattern"
         self.video_track: MediaStreamTrack = (
-            TestPatternVideoTrack()
+            TestPatternVideoTrack(fps=int(self.stream_config.get("fps", 60)))
             if self.is_test
             else RemotePlayVideoTrack(self.video_queue)
         )
@@ -351,6 +355,48 @@ class PlayStationSession:
             except Exception:
                 pass
 
+    def _hook_rumble(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Attach listeners to both session events and Takion protobuf handler if present."""
+        session = getattr(self.device, "session", None)
+        if not session:
+            return
+
+        def _dispatch(strong, weak, duration=250):
+            s = float(strong) / 255.0 if float(strong) > 1.0 else float(strong)
+            w = float(weak) / 255.0 if float(weak) > 1.0 else float(weak)
+            loop.call_soon_threadsafe(self._emit_rumble, s, w, duration)
+
+        events = getattr(session, "events", None)
+        if events and hasattr(events, "on"):
+            def _on_ev(*args, **kwargs):
+                strong = kwargs.get("big", kwargs.get("strong", args[0] if len(args) > 0 else 0))
+                weak = kwargs.get("small", kwargs.get("weak", args[1] if len(args) > 1 else 0))
+                _dispatch(strong, weak)
+
+            for ev_name in ("rumble", "feedback", "haptics"):
+                events.on(ev_name, _on_ev)
+
+        # Hook low-level Takion ProtoHandler.handle if exposed on the stream
+        stream = getattr(session, "_stream", None) or getattr(session, "stream", None)
+        handler = getattr(stream, "_proto_handler", None) or getattr(stream, "proto_handler", None)
+        if handler and hasattr(handler, "handle"):
+            orig_handle = handler.handle
+
+            def _wrapped_handle(data, *args, **kwargs):
+                res = orig_handle(data, *args, **kwargs)
+                try:
+                    # Inspect decoded protobuf message if returned or stored
+                    msg = res
+                    if msg and hasattr(msg, "HasField"):
+                        if msg.HasField("rumble_payload"):
+                            rp = msg.rumble_payload
+                            _dispatch(getattr(rp, "big", 0), getattr(rp, "small", 0))
+                except Exception:
+                    pass
+                return res
+
+            handler.handle = _wrapped_handle
+
     async def start(self) -> None:
         self._active = True
         if self.is_test:
@@ -372,30 +418,29 @@ class PlayStationSession:
             await asyncio.sleep(5)
 
         loop = asyncio.get_running_loop()
-        receiver = WebRTCReceiver(loop, self.video_queue, self.audio_queue)
-        self.device.create_session(
-            psn_user,
-            receiver=receiver,
-            resolution=self.console.get("resolution", "1080p"),
-            fps=int(self.console.get("fps", 60)),
-        )
+        v_buf = max(1, min(4, int(self.stream_config.get("video_buffer", 2))))
+        receiver = WebRTCReceiver(loop, self.video_queue, self.audio_queue, max_frames=v_buf)
 
-        # Hook rumble/feedback events if emitted by pyremoteplay's session
-        session = getattr(self.device, "session", None)
-        events = getattr(session, "events", None)
-        if events and hasattr(events, "on"):
-            def _on_rumble(*args, **kwargs):
-                strong = kwargs.get("big", kwargs.get("strong", args[0] if len(args) > 0 else 0))
-                weak = kwargs.get("small", kwargs.get("weak", args[1] if len(args) > 1 else 0))
-                if strong > 1:
-                    strong = strong / 255.0
-                if weak > 1:
-                    weak = weak / 255.0
-                loop.call_soon_threadsafe(self._emit_rumble, strong, weak, 250)
+        resolution = self.stream_config.get("resolution") or self.console.get("resolution", "1080p")
+        fps = int(self.stream_config.get("fps") or self.console.get("fps", 60))
+        quality = self.stream_config.get("quality") or self.console.get("quality", "default")
+        hdr = bool(self.stream_config.get("hdr", False))
 
-            for ev_name in ("rumble", "feedback"):
-                events.on(ev_name, _on_rumble)
+        # Only pass kwargs supported by this pyremoteplay version's create_session()
+        sig = inspect.signature(self.device.create_session)
+        kwargs: Dict[str, Any] = {
+            "receiver": receiver,
+            "resolution": resolution,
+            "fps": fps,
+        }
+        if "quality" in sig.parameters:
+            kwargs["quality"] = quality
+        if "hdr" in sig.parameters:
+            kwargs["hdr"] = hdr
 
+        logger.info("Creating PS session: %s @ %sfps (quality=%s, buf=%s)", resolution, fps, quality, v_buf)
+        self.device.create_session(psn_user, **kwargs)
+        self._hook_rumble(loop)
         await self.device.connect()
 
         if getattr(self.device, "controller", None):
