@@ -210,6 +210,17 @@ async def pair_console(payload: PairIn):
         raise HTTPException(status_code=400, detail=str(exc) or exc.__class__.__name__)
 
 
+@app.post("/api/disconnect/{ip}")
+async def disconnect_console(ip: str):
+    for pc, sess in list(sessions.items()):
+        if sess.console.get("ip") == ip:
+            await sess.stop()
+            await pc.close()
+            pcs.discard(pc)
+            sessions.pop(pc, None)
+    return {"ok": True}
+
+
 @app.post("/api/webrtc/offer")
 async def webrtc_offer(offer: OfferIn):
     console = (
@@ -219,6 +230,15 @@ async def webrtc_offer(offer: OfferIn):
     )
     if not console:
         raise HTTPException(status_code=404, detail="Console not found")
+
+    # Cleanly close any existing session for this console before reconnecting
+    for existing_pc, existing_sess in list(sessions.items()):
+        if existing_sess.console.get("ip") == offer.ip:
+            await existing_sess.stop()
+            await existing_pc.close()
+            pcs.discard(existing_pc)
+            sessions.pop(existing_pc, None)
+            await asyncio.sleep(1.0)
 
     pc = RTCPeerConnection()
     pcs.add(pc)
