@@ -131,13 +131,13 @@
       position: absolute;
       top: 14px;
       right: 14px;
-      width: 255px;
+      width: 265px;
       background: rgba(17, 24, 39, 0.88);
       backdrop-filter: blur(8px);
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 12px;
-      font-size: 0.75rem;
+      font-size: 0.74rem;
       font-family: ui-monospace, monospace;
       display: flex;
       flex-direction: column;
@@ -147,7 +147,7 @@
     .telemetry-row { display: flex; justify-content: space-between; color: var(--muted); }
     .telemetry-row span:last-child { color: var(--text); }
     .modal-bg {
-      position: fixed; inset: 0; background: rgba(0,0,0,0.68);
+      position: fixed; inset: 0; background: rgba(0,0,0,0.72);
       display: none; align-items: center; justify-content: center; z-index: 50;
     }
     .modal-bg.open { display: flex; }
@@ -157,26 +157,29 @@
       border-radius: 10px;
       padding: 20px;
       width: 440px;
-      max-height: 85vh;
+      max-height: 88vh;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
       gap: 12px;
     }
+    .modal.wide { width: 620px; }
     .modal input, .modal select {
       width: 100%;
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 8px;
+      padding: 7px 8px;
     }
-    .modal label { font-size: 0.78rem; color: var(--muted); display: block; margin-bottom: 4px; }
-    .bind-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-    }
+    .modal label { font-size: 0.76rem; color: var(--muted); display: block; margin-bottom: 4px; }
+    .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .tab-panel { display: none; flex-direction: column; gap: 12px; }
+    .tab-panel.active { display: flex; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    .preset-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .bind-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
     .bind-row {
       display: flex;
       justify-content: space-between;
@@ -185,7 +188,7 @@
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 6px 10px;
-      font-size: 0.76rem;
+      font-size: 0.75rem;
     }
     .bind-key {
       font-family: ui-monospace, monospace;
@@ -197,6 +200,8 @@
       border: 1px solid var(--border);
     }
     .bind-key.listening { border-color: var(--warn); color: var(--warn); }
+    .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; }
+    .check-row input { width: auto; }
   </style>
 </head>
 <body>
@@ -226,8 +231,7 @@
         <button class="btn" onclick="tapButton('SHARE')">Create</button>
         <button class="btn" onclick="tapButton('OPTIONS')">Options</button>
         <button class="btn" id="mouseAimBtn" onclick="toggleMouseAim()">Mouse Aim: OFF</button>
-        <button class="btn" onclick="openBindsModal()">Keybinds</button>
-        <button class="btn" onclick="testRumble()">Test Rumble</button>
+        <button class="btn btn-primary" onclick="openSettingsModal('stream')">⚙ Settings</button>
       </div>
       <div class="quick-keys">
         <div class="vol-wrap">
@@ -245,14 +249,156 @@
       <div class="telemetry" id="telemetryBox">
         <strong style="color:var(--accent)">LIVE TELEMETRY</strong>
         <div class="telemetry-row"><span>State</span><span id="statState">Idle</span></div>
+        <div class="telemetry-row"><span>Profile</span><span id="statProfile">1080p@60 (default)</span></div>
         <div class="telemetry-row"><span>Video FPS</span><span id="statFps">0</span></div>
         <div class="telemetry-row"><span>RTT</span><span id="statRtt">-- ms</span></div>
-        <div class="telemetry-row"><span>Input</span><span id="statPad">Keyboard + Mouse</span></div>
+        <div class="telemetry-row"><span>Input</span><span id="statPad">Auto</span></div>
         <div class="telemetry-row"><span>L / R Stick</span><span id="statStick">0.0,0.0 | 0.0,0.0</span></div>
         <div class="telemetry-row"><span>Rumble</span><span id="statRumble">Idle</span></div>
       </div>
     </div>
   </main>
+
+  <!-- Unified Settings Modal -->
+  <div class="modal-bg" id="settingsModal">
+    <div class="modal wide">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3>JFPlay Settings</h3>
+        <button class="btn" onclick="closeModals()">✕</button>
+      </div>
+
+      <div class="tabs">
+        <button class="btn tab-btn active" data-tab="stream" onclick="switchTab('stream')">Stream</button>
+        <button class="btn tab-btn" data-tab="controls" onclick="switchTab('controls')">Controls &amp; Keybinds</button>
+        <button class="btn tab-btn" data-tab="audio" onclick="switchTab('audio')">Audio &amp; Rumble</button>
+        <button class="btn tab-btn" data-tab="display" onclick="switchTab('display')">Display</button>
+      </div>
+
+      <!-- STREAM TAB -->
+      <div class="tab-panel active" id="tab-stream">
+        <div>
+          <label>Quick Presets</label>
+          <div class="preset-row">
+            <button class="btn" onclick="applyPreset('competitive')">⚡ Competitive (720p@60 Low-Lat)</button>
+            <button class="btn" onclick="applyPreset('balanced')">🎮 Balanced (1080p@60)</button>
+            <button class="btn" onclick="applyPreset('quality')">✨ High Quality (1080p@60 VH)</button>
+            <button class="btn" onclick="applyPreset('saver')">📶 Bandwidth Saver (540p@30)</button>
+          </div>
+        </div>
+        <div class="grid-3">
+          <div>
+            <label>Resolution</label>
+            <select id="cfgRes" onchange="saveSettings()">
+              <option value="1080p">1080p</option>
+              <option value="720p">720p</option>
+              <option value="540p">540p</option>
+              <option value="360p">360p</option>
+            </select>
+          </div>
+          <div>
+            <label>Frame Rate</label>
+            <select id="cfgFps" onchange="saveSettings()">
+              <option value="60">60 FPS</option>
+              <option value="30">30 FPS</option>
+            </select>
+          </div>
+          <div>
+            <label>Bitrate / Quality</label>
+            <select id="cfgQuality" onchange="saveSettings()">
+              <option value="very_high">Very High</option>
+              <option value="high">High</option>
+              <option value="default">Default</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+              <option value="very_low">Very Low</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label>Video Frame Buffer (1 = Lowest Latency): <span id="vBufVal">2</span></label>
+            <input type="range" id="cfgVBuf" min="1" max="4" step="1" oninput="saveSettings()" />
+          </div>
+          <div style="display:flex; align-items:center; padding-top:16px;">
+            <label class="check-row"><input type="checkbox" id="cfgHdr" onchange="saveSettings()" /> Enable HDR (if supported)</label>
+          </div>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button class="btn btn-primary" onclick="applyAndReconnect()">Apply &amp; Reconnect Active Stream</button>
+        </div>
+      </div>
+
+      <!-- CONTROLS & KEYBINDS TAB -->
+      <div class="tab-panel" id="tab-controls">
+        <div class="grid-3">
+          <div>
+            <label>Input Source</label>
+            <select id="cfgInputMode" onchange="saveSettings()">
+              <option value="auto">Auto (Gamepad + KB/M)</option>
+              <option value="kbm">Keyboard + Mouse Only</option>
+              <option value="gamepad">Gamepad Only</option>
+            </select>
+          </div>
+          <div>
+            <label>Stick Deadzone: <span id="deadzoneVal">0.08</span></label>
+            <input type="range" id="cfgDeadzone" min="0.02" max="0.25" step="0.01" oninput="saveSettings()" />
+          </div>
+          <div>
+            <label>Mouse Sensitivity: <span id="sensVal">1.0</span></label>
+            <input type="range" id="cfgSens" min="0.2" max="3.0" step="0.1" oninput="saveSettings()" />
+          </div>
+        </div>
+        <label class="check-row"><input type="checkbox" id="cfgInvertY" onchange="saveSettings()" /> Invert Mouse Y-Axis</label>
+        <p class="meta">Click any binding below, then press a keyboard key or mouse button. Mouse buttons work directly over the video.</p>
+        <div class="bind-grid" id="bindGrid"></div>
+        <div style="display:flex; justify-content:space-between;">
+          <button class="btn btn-danger" onclick="resetBinds()">Reset Keybinds</button>
+          <button class="btn btn-primary" onclick="closeModals()">Done</button>
+        </div>
+      </div>
+
+      <!-- AUDIO & RUMBLE TAB -->
+      <div class="tab-panel" id="tab-audio">
+        <div class="grid-2">
+          <div>
+            <label>Audio Buffer (chunks): <span id="aBufVal">6</span></label>
+            <input type="range" id="cfgABuf" min="2" max="14" step="1" oninput="saveSettings()" />
+          </div>
+          <div>
+            <label>Rumble Intensity: <span id="rumbleVal">100%</span></label>
+            <input type="range" id="cfgRumbleGain" min="0" max="1" step="0.1" oninput="saveSettings()" />
+          </div>
+        </div>
+        <label class="check-row"><input type="checkbox" id="cfgRumble" onchange="saveSettings()" /> Enable Controller Vibration (Rumble)</label>
+        <div style="display:flex; gap:8px;">
+          <button class="btn" onclick="testRumble()">Test Controller Rumble</button>
+        </div>
+      </div>
+
+      <!-- DISPLAY TAB -->
+      <div class="tab-panel" id="tab-display">
+        <div class="grid-3">
+          <div>
+            <label>Video Scaling</label>
+            <select id="cfgFit" onchange="saveSettings()">
+              <option value="contain">Fit (Contain)</option>
+              <option value="cover">Zoom (Cover)</option>
+              <option value="fill">Stretch (Fill)</option>
+            </select>
+          </div>
+          <div>
+            <label>Brightness: <span id="brightVal">100%</span></label>
+            <input type="range" id="cfgBright" min="50" max="150" step="5" oninput="saveSettings()" />
+          </div>
+          <div>
+            <label>Contrast: <span id="contrastVal">100%</span></label>
+            <input type="range" id="cfgContrast" min="50" max="150" step="5" oninput="saveSettings()" />
+          </div>
+        </div>
+        <label class="check-row"><input type="checkbox" id="cfgShowTel" onchange="saveSettings()" /> Show Live Telemetry Overlay</label>
+      </div>
+    </div>
+  </div>
 
   <!-- Sign in to PSN Modal -->
   <div class="modal-bg" id="psnModal">
@@ -279,7 +425,7 @@
       <h3>Add / Update PlayStation</h3>
       <div><label>Name</label><input id="cName" placeholder="Living Room PS5" /></div>
       <div><label>LAN IP Address</label><input id="cIp" placeholder="10.0.0.4" /></div>
-      <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+      <div class="grid-3">
         <div>
           <label>Type</label>
           <select id="cType"><option value="PS5">PS5</option><option value="PS4">PS4</option></select>
@@ -315,29 +461,6 @@
     </div>
   </div>
 
-  <!-- Rebind Keyboard & Mouse Modal -->
-  <div class="modal-bg" id="bindsModal">
-    <div class="modal" style="width: 520px;">
-      <h3>Keyboard &amp; Mouse Keybinds</h3>
-      <p class="meta">Click any binding, then press a keyboard key or mouse button. Click the video (or toggle Mouse Aim) to lock your mouse to the Right Stick; press Esc to unlock.</p>
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:center;">
-        <div>
-          <label>Mouse Sensitivity: <span id="sensVal">1.0</span></label>
-          <input type="range" id="sensSlider" min="0.2" max="3.0" step="0.1" value="1.0" oninput="updateMouseSettings()" />
-        </div>
-        <div style="display:flex; align-items:center; gap:8px; padding-top:14px;">
-          <input type="checkbox" id="invertY" style="width:auto;" onchange="updateMouseSettings()" />
-          <label for="invertY" style="margin:0;">Invert Mouse Y-Axis</label>
-        </div>
-      </div>
-      <div class="bind-grid" id="bindGrid"></div>
-      <div style="display:flex; justify-content:space-between; margin-top:6px;">
-        <button class="btn btn-danger" onclick="resetBinds()">Reset Defaults</button>
-        <button class="btn btn-primary" onclick="closeModals()">Done</button>
-      </div>
-    </div>
-  </div>
-
   <script>
     let pc = null;
     let dc = null;
@@ -352,8 +475,28 @@
     const keysDown = new Set();
     const mouseButtonsDown = new Set();
 
+    const DEFAULT_SETTINGS = {
+      resolution: "1080p",
+      fps: 60,
+      quality: "default",
+      video_buffer: 2,
+      audio_buffer: 6,
+      hdr: false,
+      inputMode: "auto",
+      deadzone: 0.08,
+      sensitivity: 1.0,
+      invertY: false,
+      rumbleEnabled: true,
+      rumbleGain: 1.0,
+      videoFit: "contain",
+      brightness: 100,
+      contrast: 100,
+      showTelemetry: true
+    };
+
     const DEFAULT_BINDS = {
       L_UP: "KeyW", L_DOWN: "KeyS", L_LEFT: "KeyA", L_RIGHT: "KeyD",
+      R_UP: "KeyI", R_DOWN: "KeyK", R_LEFT: "KeyJ", R_RIGHT: "KeyL",
       CROSS: "Space", CIRCLE: "KeyC", SQUARE: "KeyR", TRIANGLE: "KeyF",
       L1: "KeyQ", R1: "KeyE", L2: "Mouse2", R2: "Mouse0",
       L3: "ShiftLeft", R3: "KeyV",
@@ -363,6 +506,7 @@
 
     const BIND_LABELS = {
       L_UP: "L-Stick Up", L_DOWN: "L-Stick Down", L_LEFT: "L-Stick Left", L_RIGHT: "L-Stick Right",
+      R_UP: "R-Stick Up", R_DOWN: "R-Stick Down", R_LEFT: "R-Stick Left", R_RIGHT: "R-Stick Right",
       CROSS: "Cross (✕)", CIRCLE: "Circle (○)", SQUARE: "Square (□)", TRIANGLE: "Triangle (△)",
       L1: "L1", R1: "R1", L2: "L2 (Aim)", R2: "R2 (Fire)",
       L3: "L3 (Sprint)", R3: "R3 (Melee)",
@@ -377,29 +521,116 @@
       12: "UP", 13: "DOWN", 14: "LEFT", 15: "RIGHT", 16: "PS", 17: "TOUCHPAD"
     };
 
+    let settings = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem("jfplay_settings") || "{}") };
     let keybinds = { ...DEFAULT_BINDS, ...JSON.parse(localStorage.getItem("jfplay_binds") || "{}") };
-    let mouseConfig = {
-      sensitivity: 1.0,
-      invertY: false,
-      ...JSON.parse(localStorage.getItem("jfplay_mouse") || "{}")
-    };
 
     const videoEl = document.getElementById("streamVideo");
 
-    // Keyboard & Mouse capture
+    function applyVisualSettings() {
+      videoEl.style.objectFit = settings.videoFit;
+      videoEl.style.filter = `brightness(${settings.brightness}%) contrast(${settings.contrast}%)`;
+      document.getElementById("telemetryBox").style.display = settings.showTelemetry ? "flex" : "none";
+      document.getElementById("statProfile").textContent = `${settings.resolution}@${settings.fps} (${settings.quality})`;
+    }
+
+    function syncSettingsUI() {
+      document.getElementById("cfgRes").value = settings.resolution;
+      document.getElementById("cfgFps").value = String(settings.fps);
+      document.getElementById("cfgQuality").value = settings.quality;
+      document.getElementById("cfgVBuf").value = settings.video_buffer;
+      document.getElementById("vBufVal").textContent = settings.video_buffer;
+      document.getElementById("cfgHdr").checked = settings.hdr;
+
+      document.getElementById("cfgInputMode").value = settings.inputMode;
+      document.getElementById("cfgDeadzone").value = settings.deadzone;
+      document.getElementById("deadzoneVal").textContent = Number(settings.deadzone).toFixed(2);
+      document.getElementById("cfgSens").value = settings.sensitivity;
+      document.getElementById("sensVal").textContent = Number(settings.sensitivity).toFixed(1);
+      document.getElementById("cfgInvertY").checked = settings.invertY;
+
+      document.getElementById("cfgABuf").value = settings.audio_buffer;
+      document.getElementById("aBufVal").textContent = settings.audio_buffer;
+      document.getElementById("cfgRumble").checked = settings.rumbleEnabled;
+      document.getElementById("cfgRumbleGain").value = settings.rumbleGain;
+      document.getElementById("rumbleVal").textContent = `${Math.round(settings.rumbleGain * 100)}%`;
+
+      document.getElementById("cfgFit").value = settings.videoFit;
+      document.getElementById("cfgBright").value = settings.brightness;
+      document.getElementById("brightVal").textContent = `${settings.brightness}%`;
+      document.getElementById("cfgContrast").value = settings.contrast;
+      document.getElementById("contrastVal").textContent = `${settings.contrast}%`;
+      document.getElementById("cfgShowTel").checked = settings.showTelemetry;
+      applyVisualSettings();
+    }
+
+    function saveSettings() {
+      settings.resolution = document.getElementById("cfgRes").value;
+      settings.fps = parseInt(document.getElementById("cfgFps").value, 10);
+      settings.quality = document.getElementById("cfgQuality").value;
+      settings.video_buffer = parseInt(document.getElementById("cfgVBuf").value, 10);
+      settings.hdr = document.getElementById("cfgHdr").checked;
+
+      settings.inputMode = document.getElementById("cfgInputMode").value;
+      settings.deadzone = parseFloat(document.getElementById("cfgDeadzone").value);
+      settings.sensitivity = parseFloat(document.getElementById("cfgSens").value);
+      settings.invertY = document.getElementById("cfgInvertY").checked;
+
+      settings.audio_buffer = parseInt(document.getElementById("cfgABuf").value, 10);
+      settings.rumbleEnabled = document.getElementById("cfgRumble").checked;
+      settings.rumbleGain = parseFloat(document.getElementById("cfgRumbleGain").value);
+
+      settings.videoFit = document.getElementById("cfgFit").value;
+      settings.brightness = parseInt(document.getElementById("cfgBright").value, 10);
+      settings.contrast = parseInt(document.getElementById("cfgContrast").value, 10);
+      settings.showTelemetry = document.getElementById("cfgShowTel").checked;
+
+      localStorage.setItem("jfplay_settings", JSON.stringify(settings));
+      syncSettingsUI();
+    }
+
+    function applyPreset(name) {
+      const presets = {
+        competitive: { resolution: "720p", fps: 60, quality: "low", video_buffer: 1, audio_buffer: 4 },
+        balanced: { resolution: "1080p", fps: 60, quality: "default", video_buffer: 2, audio_buffer: 6 },
+        quality: { resolution: "1080p", fps: 60, quality: "very_high", video_buffer: 3, audio_buffer: 8 },
+        saver: { resolution: "540p", fps: 30, quality: "very_low", video_buffer: 2, audio_buffer: 6 }
+      };
+      Object.assign(settings, presets[name]);
+      localStorage.setItem("jfplay_settings", JSON.stringify(settings));
+      syncSettingsUI();
+    }
+
+    async function applyAndReconnect() {
+      saveSettings();
+      closeModals();
+      if (activeIp) await connectStream(activeIp);
+    }
+
+    function switchTab(tab) {
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+      document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === `tab-${tab}`));
+      if (tab === "controls") renderBinds();
+    }
+
+    function openSettingsModal(tab = "stream") {
+      listeningAction = null;
+      syncSettingsUI();
+      switchTab(tab);
+      document.getElementById("settingsModal").classList.add("open");
+    }
+
+    // Keyboard & Mouse listeners
     window.addEventListener("keydown", (e) => {
       if (listeningAction) {
         e.preventDefault();
         keybinds[listeningAction] = e.code;
-        saveBinds();
+        localStorage.setItem("jfplay_binds", JSON.stringify(keybinds));
         listeningAction = null;
         renderBinds();
         return;
       }
       if (document.activeElement && ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
-      if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab"].includes(e.code)) {
-        e.preventDefault();
-      }
+      if (Object.values(keybinds).includes(e.code)) e.preventDefault();
       keysDown.add(e.code);
     });
 
@@ -409,22 +640,21 @@
       if (listeningAction) {
         e.preventDefault();
         keybinds[listeningAction] = `Mouse${e.button}`;
-        saveBinds();
+        localStorage.setItem("jfplay_binds", JSON.stringify(keybinds));
         listeningAction = null;
         renderBinds();
         return;
       }
-      if (document.pointerLockElement === videoEl) {
+      if (e.target === videoEl || document.pointerLockElement === videoEl) {
         e.preventDefault();
         mouseButtonsDown.add(`Mouse${e.button}`);
       }
     });
 
     window.addEventListener("mouseup", (e) => mouseButtonsDown.delete(`Mouse${e.button}`));
-    window.addEventListener("contextmenu", (e) => {
-      if (document.pointerLockElement === videoEl) e.preventDefault();
-    });
+    window.addEventListener("blur", () => { keysDown.clear(); mouseButtonsDown.clear(); });
 
+    videoEl.addEventListener("contextmenu", (e) => e.preventDefault());
     window.addEventListener("mousemove", (e) => {
       if (document.pointerLockElement === videoEl) {
         mouseDx += e.movementX;
@@ -436,9 +666,7 @@
       if (mouseAimEnabled && document.pointerLockElement !== videoEl) {
         videoEl.requestPointerLock();
       }
-      if (videoEl.paused && videoEl.srcObject) {
-        videoEl.play().catch(() => {});
-      }
+      if (videoEl.paused && videoEl.srcObject) videoEl.play().catch(() => {});
     });
 
     document.addEventListener("pointerlockchange", () => {
@@ -461,21 +689,7 @@
       }
     }
 
-    function saveBinds() {
-      localStorage.setItem("jfplay_binds", JSON.stringify(keybinds));
-    }
-
-    function updateMouseSettings() {
-      mouseConfig.sensitivity = parseFloat(document.getElementById("sensSlider").value);
-      mouseConfig.invertY = document.getElementById("invertY").checked;
-      document.getElementById("sensVal").textContent = mouseConfig.sensitivity.toFixed(1);
-      localStorage.setItem("jfplay_mouse", JSON.stringify(mouseConfig));
-    }
-
     function renderBinds() {
-      document.getElementById("sensSlider").value = mouseConfig.sensitivity;
-      document.getElementById("sensVal").textContent = mouseConfig.sensitivity.toFixed(1);
-      document.getElementById("invertY").checked = mouseConfig.invertY;
       document.getElementById("bindGrid").innerHTML = Object.entries(BIND_LABELS).map(([action, label]) => `
         <div class="bind-row">
           <span>${label}</span>
@@ -486,45 +700,40 @@
       `).join("");
     }
 
-    function startRebind(action) {
-      listeningAction = action;
-      renderBinds();
-    }
-
+    function startRebind(action) { listeningAction = action; renderBinds(); }
     function resetBinds() {
       keybinds = { ...DEFAULT_BINDS };
-      saveBinds();
+      localStorage.setItem("jfplay_binds", JSON.stringify(keybinds));
       renderBinds();
     }
 
     function triggerRumble(strong, weak, duration = 250) {
+      if (!settings.rumbleEnabled) return;
       const pads = navigator.getGamepads ? navigator.getGamepads() : [];
       const pad = pads.find(p => p && p.connected);
       const stat = document.getElementById("statRumble");
+      const s = Math.min(1, strong * settings.rumbleGain);
+      const w = Math.min(1, weak * settings.rumbleGain);
       if (pad && pad.vibrationActuator) {
         pad.vibrationActuator.playEffect("dual-rumble", {
           startDelay: 0,
           duration,
-          strongMagnitude: strong,
-          weakMagnitude: weak
+          strongMagnitude: s,
+          weakMagnitude: w
         }).catch(() => {});
-        stat.textContent = `${Math.round(strong * 100)}% / ${Math.round(weak * 100)}%`;
+        stat.textContent = `${Math.round(s * 100)}% / ${Math.round(w * 100)}%`;
         setTimeout(() => { stat.textContent = "Idle"; }, duration + 50);
       } else {
         stat.textContent = "No Actuator";
       }
     }
 
-    function testRumble() {
-      triggerRumble(0.8, 0.5, 300);
-    }
-
+    function testRumble() { triggerRumble(0.85, 0.55, 350); }
     function setVolume(val) {
       videoEl.volume = parseFloat(val);
       videoEl.muted = videoEl.volume === 0;
       document.getElementById("muteBtn").textContent = videoEl.muted ? "🔇" : "🔊";
     }
-
     function toggleMute() {
       videoEl.muted = !videoEl.muted;
       document.getElementById("muteBtn").textContent = videoEl.muted ? "🔇" : "🔊";
@@ -548,7 +757,7 @@
             <strong>${c.name}</strong>
             <span class="pill ${c.status}">${c.status}</span>
           </div>
-          <div class="meta">${c.console_type} • ${c.ip} • ${c.resolution || '1080p'}@${c.fps || 60}</div>
+          <div class="meta">${c.console_type} • ${c.ip}</div>
           <div class="card-actions">
             <button class="btn btn-primary" onclick="connectStream('${c.ip}')">Connect</button>
             ${c.ip !== 'test-pattern' ? `
@@ -620,7 +829,19 @@
       const res = await fetch("/api/webrtc/offer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type, ip })
+        body: JSON.stringify({
+          sdp: pc.localDescription.sdp,
+          type: pc.localDescription.type,
+          ip,
+          stream_config: {
+            resolution: settings.resolution,
+            fps: settings.fps,
+            quality: settings.quality,
+            hdr: settings.hdr,
+            video_buffer: settings.video_buffer,
+            audio_buffer: settings.audio_buffer
+          }
+        })
       });
 
       if (!res.ok) {
@@ -670,31 +891,38 @@
     function pollInputs() {
       let lx = 0, ly = 0, rx = 0, ry = 0;
       const buttons = {};
+      const dz = settings.deadzone || 0.08;
+
       const pads = navigator.getGamepads ? navigator.getGamepads() : [];
       const pad = pads.find(p => p && p.connected);
+      const usePad = pad && (settings.inputMode === "auto" || settings.inputMode === "gamepad");
+      const useKbm = settings.inputMode === "auto" || settings.inputMode === "kbm";
 
-      if (pad) {
-        document.getElementById("statPad").textContent = pad.id.slice(0, 18);
-        lx = Math.abs(pad.axes[0]) > 0.08 ? pad.axes[0] : 0;
-        ly = Math.abs(pad.axes[1]) > 0.08 ? pad.axes[1] : 0;
-        rx = Math.abs(pad.axes[2]) > 0.08 ? pad.axes[2] : 0;
-        ry = Math.abs(pad.axes[3]) > 0.08 ? pad.axes[3] : 0;
+      if (usePad) {
+        lx = Math.abs(pad.axes[0]) > dz ? pad.axes[0] : 0;
+        ly = Math.abs(pad.axes[1]) > dz ? pad.axes[1] : 0;
+        rx = Math.abs(pad.axes[2]) > dz ? pad.axes[2] : 0;
+        ry = Math.abs(pad.axes[3]) > dz ? pad.axes[3] : 0;
         Object.entries(PAD_MAP).forEach(([idx, name]) => {
           if (pad.buttons[idx]) buttons[name] = pad.buttons[idx].pressed;
         });
-      } else {
-        document.getElementById("statPad").textContent =
-          document.pointerLockElement === videoEl ? "KB + Mouse Aim" : "Keyboard";
-        if (isBoundPressed("L_LEFT")) lx -= 1;
-        if (isBoundPressed("L_RIGHT")) lx += 1;
-        if (isBoundPressed("L_UP")) ly -= 1;
-        if (isBoundPressed("L_DOWN")) ly += 1;
+      }
 
-        // Convert pointer-lock mouse delta to Right Stick deflection
+      if (useKbm) {
+        if (isBoundPressed("L_LEFT")) lx = -1;
+        if (isBoundPressed("L_RIGHT")) lx = 1;
+        if (isBoundPressed("L_UP")) ly = -1;
+        if (isBoundPressed("L_DOWN")) ly = 1;
+
+        if (isBoundPressed("R_LEFT")) rx = -1;
+        if (isBoundPressed("R_RIGHT")) rx = 1;
+        if (isBoundPressed("R_UP")) ry = -1;
+        if (isBoundPressed("R_DOWN")) ry = 1;
+
         if (mouseDx !== 0 || mouseDy !== 0) {
-          const scale = (mouseConfig.sensitivity || 1.0) / 28.0;
+          const scale = (settings.sensitivity || 1.0) / 28.0;
           rx = Math.max(-1, Math.min(1, mouseDx * scale));
-          ry = Math.max(-1, Math.min(1, mouseDy * scale * (mouseConfig.invertY ? -1 : 1)));
+          ry = Math.max(-1, Math.min(1, mouseDy * scale * (settings.invertY ? -1 : 1)));
           mouseDx *= 0.25;
           mouseDy *= 0.25;
           if (Math.abs(mouseDx) < 0.2) mouseDx = 0;
@@ -702,14 +930,16 @@
         }
 
         Object.keys(DEFAULT_BINDS).forEach((action) => {
-          if (!action.startsWith("L_")) {
-            buttons[action] = isBoundPressed(action);
+          if (!action.startsWith("L_") && !action.startsWith("R_")) {
+            buttons[action] = Boolean(buttons[action] || isBoundPressed(action));
           }
         });
       }
 
-      document.getElementById("statStick").textContent =
-        `${lx.toFixed(1)},${ly.toFixed(1)} | ${rx.toFixed(1)},${ry.toFixed(1)}`;
+      const modeLabel = usePad && useKbm ? "Pad + KB/M" : usePad ? pad.id.slice(0, 16) : (document.pointerLockElement === videoEl ? "KB + Mouse Aim" : "Keyboard + Mouse");
+      document.getElementById("statPad").textContent = modeLabel;
+      document.getElementById("statStick").textContent = `${lx.toFixed(1)},${ly.toFixed(1)} | ${rx.toFixed(1)},${ry.toFixed(1)}`;
+
       if (dc && dc.readyState === "open") {
         dc.send(JSON.stringify({ lx, ly, rx, ry, buttons }));
       }
@@ -728,11 +958,6 @@
 
     function openPsnModal() { document.getElementById("psnModal").classList.add("open"); }
     function openAddModal() { document.getElementById("addModal").classList.add("open"); }
-    function openBindsModal() {
-      listeningAction = null;
-      renderBinds();
-      document.getElementById("bindsModal").classList.add("open");
-    }
     function openPairModal(ip) {
       if (!savedProfiles.length) {
         alert("Sign in to your PSN account in the sidebar first.");
@@ -778,10 +1003,7 @@
       });
       const data = await res.json();
       alert(data.message || data.detail);
-      if (res.ok) {
-        closeModals();
-        loadConsoles();
-      }
+      if (res.ok) { closeModals(); loadConsoles(); }
     }
 
     async function wakeConsole(ip) {
@@ -796,8 +1018,9 @@
     }
 
     function toggleTelemetry() {
-      const box = document.getElementById("telemetryBox");
-      box.style.display = box.style.display === "none" ? "flex" : "none";
+      settings.showTelemetry = !settings.showTelemetry;
+      localStorage.setItem("jfplay_settings", JSON.stringify(settings));
+      syncSettingsUI();
     }
 
     function toggleFullscreen() {
@@ -806,6 +1029,7 @@
       else document.exitFullscreen();
     }
 
+    syncSettingsUI();
     loadProfiles();
     loadConsoles();
     requestAnimationFrame(pollInputs);
