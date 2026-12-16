@@ -28,7 +28,7 @@ PS5_CLIENT_VERSION = int(os.getenv("PS5_CLIENT_VERSION", "12"))
 PYREMOTEPLAY_ERROR = ""
 try:
     from pyremoteplay import RPDevice, protobuf as _rp_protobuf
-    from pyremoteplay.receiver import QueueReceiver
+    from pyremoteplay.receiver import AVReceiver, QueueReceiver
 
     # Patch Takion BIG payload client_version so modern PS5 firmware accepts the handshake
     for _obj in [_rp_protobuf, *vars(_rp_protobuf).values()]:
@@ -50,6 +50,17 @@ try:
                     "big_payload",
                     _make_wrapper(_orig, _sig, isinstance(_obj, type)),
                 )
+
+    # Compatibility shim: newer PyAV renamed Flags.LOW_DELAY -> Flags.low_delay
+    def _patched_video_codec(codec_name: str):
+        codec_ctx = av.CodecContext.create(codec_name, "r")
+        flags = av.codec.context.Flags
+        codec_ctx.flags = getattr(
+            flags, "LOW_DELAY", getattr(flags, "low_delay", 0x00080000)
+        )
+        return codec_ctx
+
+    AVReceiver.video_codec = staticmethod(_patched_video_codec)
 
     HAS_PYREMOTEPLAY = True
 except Exception as exc:
