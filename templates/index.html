@@ -59,12 +59,13 @@
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 7px 11px;
-      font-size: 0.8rem;
+      padding: 6px 10px;
+      font-size: 0.78rem;
       cursor: pointer;
-      transition: border-color 0.15s;
+      transition: border-color 0.15s, background 0.15s;
     }
     .btn:hover { border-color: var(--accent); }
+    .btn.active { border-color: var(--ok); background: rgba(34, 197, 94, 0.15); }
     .btn-primary { background: #0284c7; border-color: #0ea5e9; }
     .btn-danger { background: #7f1d1d; border-color: #ef4444; }
     .console-list { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; flex: 1; }
@@ -89,7 +90,7 @@
     .pill.awake { background: rgba(34,197,94,.18); color: var(--ok); }
     .pill.standby { background: rgba(245,158,11,.18); color: var(--warn); }
     .pill.offline { background: rgba(239,68,68,.18); color: var(--danger); }
-    .meta { font-size: 0.75rem; color: var(--muted); font-family: ui-monospace, monospace; }
+    .meta { font-size: 0.74rem; color: var(--muted); font-family: ui-monospace, monospace; }
     .card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
     main {
       display: flex;
@@ -100,13 +101,16 @@
     .toolbar {
       background: var(--panel);
       border-bottom: 1px solid var(--border);
-      padding: 10px 16px;
+      padding: 8px 14px;
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 10px;
+      flex-wrap: wrap;
     }
-    .quick-keys { display: flex; gap: 6px; flex-wrap: wrap; }
+    .quick-keys { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .vol-wrap { display: flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--muted); }
+    .vol-wrap input[type="range"] { width: 80px; accent-color: var(--accent); }
     .viewport {
       flex: 1;
       background: #05070b;
@@ -121,12 +125,13 @@
       height: 100%;
       object-fit: contain;
       background: #000;
+      cursor: crosshair;
     }
     .telemetry {
       position: absolute;
       top: 14px;
       right: 14px;
-      width: 245px;
+      width: 255px;
       background: rgba(17, 24, 39, 0.88);
       backdrop-filter: blur(8px);
       border: 1px solid var(--border);
@@ -137,11 +142,12 @@
       display: flex;
       flex-direction: column;
       gap: 6px;
+      pointer-events: none;
     }
     .telemetry-row { display: flex; justify-content: space-between; color: var(--muted); }
     .telemetry-row span:last-child { color: var(--text); }
     .modal-bg {
-      position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+      position: fixed; inset: 0; background: rgba(0,0,0,0.68);
       display: none; align-items: center; justify-content: center; z-index: 50;
     }
     .modal-bg.open { display: flex; }
@@ -150,7 +156,9 @@
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 20px;
-      width: 400px;
+      width: 440px;
+      max-height: 85vh;
+      overflow-y: auto;
       display: flex;
       flex-direction: column;
       gap: 12px;
@@ -164,6 +172,31 @@
       padding: 8px;
     }
     .modal label { font-size: 0.78rem; color: var(--muted); display: block; margin-bottom: 4px; }
+    .bind-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .bind-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 0.76rem;
+    }
+    .bind-key {
+      font-family: ui-monospace, monospace;
+      color: var(--accent);
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+    .bind-key.listening { border-color: var(--warn); color: var(--warn); }
   </style>
 </head>
 <body>
@@ -190,10 +223,17 @@
       <div class="quick-keys">
         <button class="btn" onclick="tapButton('PS')">PS Home</button>
         <button class="btn" onclick="tapButton('TOUCHPAD')">Touchpad</button>
-        <button class="btn" onclick="tapButton('SHARE')">Create / Share</button>
+        <button class="btn" onclick="tapButton('SHARE')">Create</button>
         <button class="btn" onclick="tapButton('OPTIONS')">Options</button>
+        <button class="btn" id="mouseAimBtn" onclick="toggleMouseAim()">Mouse Aim: OFF</button>
+        <button class="btn" onclick="openBindsModal()">Keybinds</button>
+        <button class="btn" onclick="testRumble()">Test Rumble</button>
       </div>
       <div class="quick-keys">
+        <div class="vol-wrap">
+          <button class="btn" id="muteBtn" onclick="toggleMute()">🔊</button>
+          <input type="range" id="volSlider" min="0" max="1" step="0.05" value="1" oninput="setVolume(this.value)" />
+        </div>
         <button class="btn" onclick="toggleTelemetry()">Telemetry</button>
         <button class="btn" onclick="toggleFullscreen()">Fullscreen</button>
         <button class="btn btn-danger" onclick="disconnectStream()">Disconnect</button>
@@ -207,8 +247,9 @@
         <div class="telemetry-row"><span>State</span><span id="statState">Idle</span></div>
         <div class="telemetry-row"><span>Video FPS</span><span id="statFps">0</span></div>
         <div class="telemetry-row"><span>RTT</span><span id="statRtt">-- ms</span></div>
-        <div class="telemetry-row"><span>Gamepad</span><span id="statPad">None (WASD active)</span></div>
-        <div class="telemetry-row"><span>L-Stick</span><span id="statStick">0.00, 0.00</span></div>
+        <div class="telemetry-row"><span>Input</span><span id="statPad">Keyboard + Mouse</span></div>
+        <div class="telemetry-row"><span>L / R Stick</span><span id="statStick">0.0,0.0 | 0.0,0.0</span></div>
+        <div class="telemetry-row"><span>Rumble</span><span id="statRumble">Idle</span></div>
       </div>
     </div>
   </main>
@@ -217,9 +258,9 @@
   <div class="modal-bg" id="psnModal">
     <div class="modal">
       <h3>Sign in to PlayStation Network</h3>
-      <p class="meta">1. Click below to open Sony's official login page in a new tab.<br>
-      2. Sign in until you reach a blank page that says "redirect".<br>
-      3. Copy the ENTIRE URL from that tab's address bar and paste it below.</p>
+      <p class="meta">1. Open Sony's login page in a new tab.<br>
+      2. Sign in until you reach the blank "redirect" page.<br>
+      3. Copy the ENTIRE URL from the address bar and paste it below.</p>
       <button class="btn btn-primary" onclick="openSonyLogin()">1. Open Sony Login Page ↗</button>
       <div>
         <label>2. Paste Redirect URL</label>
@@ -235,12 +276,22 @@
   <!-- Add Console Modal -->
   <div class="modal-bg" id="addModal">
     <div class="modal">
-      <h3>Add PlayStation</h3>
+      <h3>Add / Update PlayStation</h3>
       <div><label>Name</label><input id="cName" placeholder="Living Room PS5" /></div>
       <div><label>LAN IP Address</label><input id="cIp" placeholder="10.0.0.4" /></div>
-      <div>
-        <label>Console Type</label>
-        <select id="cType"><option value="PS5">PS5</option><option value="PS4">PS4</option></select>
+      <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+        <div>
+          <label>Type</label>
+          <select id="cType"><option value="PS5">PS5</option><option value="PS4">PS4</option></select>
+        </div>
+        <div>
+          <label>Resolution</label>
+          <select id="cRes"><option value="1080p">1080p</option><option value="720p">720p</option></select>
+        </div>
+        <div>
+          <label>FPS</label>
+          <select id="cFps"><option value="60">60 FPS</option><option value="30">30 FPS</option></select>
+        </div>
       </div>
       <div style="display:flex; gap:8px; justify-content:flex-end;">
         <button class="btn" onclick="closeModals()">Cancel</button>
@@ -249,23 +300,40 @@
     </div>
   </div>
 
-  <!-- Pair Console Modal (8-Digit PIN Only) -->
+  <!-- Pair Console Modal -->
   <div class="modal-bg" id="pairModal">
     <div class="modal">
       <h3>Pair Console (8-Digit PIN)</h3>
       <p class="meta">On your PlayStation: Settings → System → Remote Play → Link Device</p>
       <input type="hidden" id="pIp" />
-      <div>
-        <label>PSN Account</label>
-        <select id="pUser"></select>
-      </div>
-      <div>
-        <label>8-Digit PIN</label>
-        <input id="pPin" placeholder="12345678" maxlength="8" />
-      </div>
+      <div><label>PSN Account</label><select id="pUser"></select></div>
+      <div><label>8-Digit PIN</label><input id="pPin" placeholder="12345678" maxlength="8" /></div>
       <div style="display:flex; gap:8px; justify-content:flex-end;">
         <button class="btn" onclick="closeModals()">Cancel</button>
         <button class="btn btn-primary" onclick="submitPair()">Pair</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rebind Keyboard & Mouse Modal -->
+  <div class="modal-bg" id="bindsModal">
+    <div class="modal" style="width: 520px;">
+      <h3>Keyboard &amp; Mouse Keybinds</h3>
+      <p class="meta">Click any binding, then press a keyboard key or mouse button. Click the video (or toggle Mouse Aim) to lock your mouse to the Right Stick; press Esc to unlock.</p>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:center;">
+        <div>
+          <label>Mouse Sensitivity: <span id="sensVal">1.0</span></label>
+          <input type="range" id="sensSlider" min="0.2" max="3.0" step="0.1" value="1.0" oninput="updateMouseSettings()" />
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; padding-top:14px;">
+          <input type="checkbox" id="invertY" style="width:auto;" onchange="updateMouseSettings()" />
+          <label for="invertY" style="margin:0;">Invert Mouse Y-Axis</label>
+        </div>
+      </div>
+      <div class="bind-grid" id="bindGrid"></div>
+      <div style="display:flex; justify-content:space-between; margin-top:6px;">
+        <button class="btn btn-danger" onclick="resetBinds()">Reset Defaults</button>
+        <button class="btn btn-primary" onclick="closeModals()">Done</button>
       </div>
     </div>
   </div>
@@ -276,17 +344,191 @@
     let activeIp = null;
     let statsTimer = null;
     let savedProfiles = [];
+    let listeningAction = null;
+    let mouseAimEnabled = false;
+    let mouseDx = 0;
+    let mouseDy = 0;
+
     const keysDown = new Set();
+    const mouseButtonsDown = new Set();
+
+    const DEFAULT_BINDS = {
+      L_UP: "KeyW", L_DOWN: "KeyS", L_LEFT: "KeyA", L_RIGHT: "KeyD",
+      CROSS: "Space", CIRCLE: "KeyC", SQUARE: "KeyR", TRIANGLE: "KeyF",
+      L1: "KeyQ", R1: "KeyE", L2: "Mouse2", R2: "Mouse0",
+      L3: "ShiftLeft", R3: "KeyV",
+      UP: "ArrowUp", DOWN: "ArrowDown", LEFT: "ArrowLeft", RIGHT: "ArrowRight",
+      OPTIONS: "Enter", SHARE: "Tab", TOUCHPAD: "KeyM", PS: "Home"
+    };
+
+    const BIND_LABELS = {
+      L_UP: "L-Stick Up", L_DOWN: "L-Stick Down", L_LEFT: "L-Stick Left", L_RIGHT: "L-Stick Right",
+      CROSS: "Cross (✕)", CIRCLE: "Circle (○)", SQUARE: "Square (□)", TRIANGLE: "Triangle (△)",
+      L1: "L1", R1: "R1", L2: "L2 (Aim)", R2: "R2 (Fire)",
+      L3: "L3 (Sprint)", R3: "R3 (Melee)",
+      UP: "D-Pad Up", DOWN: "D-Pad Down", LEFT: "D-Pad Left", RIGHT: "D-Pad Right",
+      OPTIONS: "Options", SHARE: "Create / Share", TOUCHPAD: "Touchpad", PS: "PS Home"
+    };
 
     const PAD_MAP = {
       0: "CROSS", 1: "CIRCLE", 2: "SQUARE", 3: "TRIANGLE",
       4: "L1", 5: "R1", 6: "L2", 7: "R2",
       8: "SHARE", 9: "OPTIONS", 10: "L3", 11: "R3",
-      12: "UP", 13: "DOWN", 14: "LEFT", 15: "RIGHT", 16: "PS"
+      12: "UP", 13: "DOWN", 14: "LEFT", 15: "RIGHT", 16: "PS", 17: "TOUCHPAD"
     };
 
-    window.addEventListener("keydown", (e) => keysDown.add(e.code));
+    let keybinds = { ...DEFAULT_BINDS, ...JSON.parse(localStorage.getItem("jfplay_binds") || "{}") };
+    let mouseConfig = {
+      sensitivity: 1.0,
+      invertY: false,
+      ...JSON.parse(localStorage.getItem("jfplay_mouse") || "{}")
+    };
+
+    const videoEl = document.getElementById("streamVideo");
+
+    // Keyboard & Mouse capture
+    window.addEventListener("keydown", (e) => {
+      if (listeningAction) {
+        e.preventDefault();
+        keybinds[listeningAction] = e.code;
+        saveBinds();
+        listeningAction = null;
+        renderBinds();
+        return;
+      }
+      if (document.activeElement && ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+      if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab"].includes(e.code)) {
+        e.preventDefault();
+      }
+      keysDown.add(e.code);
+    });
+
     window.addEventListener("keyup", (e) => keysDown.delete(e.code));
+
+    window.addEventListener("mousedown", (e) => {
+      if (listeningAction) {
+        e.preventDefault();
+        keybinds[listeningAction] = `Mouse${e.button}`;
+        saveBinds();
+        listeningAction = null;
+        renderBinds();
+        return;
+      }
+      if (document.pointerLockElement === videoEl) {
+        e.preventDefault();
+        mouseButtonsDown.add(`Mouse${e.button}`);
+      }
+    });
+
+    window.addEventListener("mouseup", (e) => mouseButtonsDown.delete(`Mouse${e.button}`));
+    window.addEventListener("contextmenu", (e) => {
+      if (document.pointerLockElement === videoEl) e.preventDefault();
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (document.pointerLockElement === videoEl) {
+        mouseDx += e.movementX;
+        mouseDy += e.movementY;
+      }
+    });
+
+    videoEl.addEventListener("click", () => {
+      if (mouseAimEnabled && document.pointerLockElement !== videoEl) {
+        videoEl.requestPointerLock();
+      }
+      if (videoEl.paused && videoEl.srcObject) {
+        videoEl.play().catch(() => {});
+      }
+    });
+
+    document.addEventListener("pointerlockchange", () => {
+      const locked = document.pointerLockElement === videoEl;
+      const btn = document.getElementById("mouseAimBtn");
+      btn.classList.toggle("active", locked || mouseAimEnabled);
+      btn.textContent = locked ? "Mouse Aim: LOCKED (Esc)" : (mouseAimEnabled ? "Mouse Aim: ON (Click Video)" : "Mouse Aim: OFF");
+    });
+
+    function toggleMouseAim() {
+      mouseAimEnabled = !mouseAimEnabled;
+      const btn = document.getElementById("mouseAimBtn");
+      btn.classList.toggle("active", mouseAimEnabled);
+      if (mouseAimEnabled) {
+        btn.textContent = "Mouse Aim: ON (Click Video)";
+        videoEl.requestPointerLock();
+      } else {
+        btn.textContent = "Mouse Aim: OFF";
+        if (document.pointerLockElement === videoEl) document.exitPointerLock();
+      }
+    }
+
+    function saveBinds() {
+      localStorage.setItem("jfplay_binds", JSON.stringify(keybinds));
+    }
+
+    function updateMouseSettings() {
+      mouseConfig.sensitivity = parseFloat(document.getElementById("sensSlider").value);
+      mouseConfig.invertY = document.getElementById("invertY").checked;
+      document.getElementById("sensVal").textContent = mouseConfig.sensitivity.toFixed(1);
+      localStorage.setItem("jfplay_mouse", JSON.stringify(mouseConfig));
+    }
+
+    function renderBinds() {
+      document.getElementById("sensSlider").value = mouseConfig.sensitivity;
+      document.getElementById("sensVal").textContent = mouseConfig.sensitivity.toFixed(1);
+      document.getElementById("invertY").checked = mouseConfig.invertY;
+      document.getElementById("bindGrid").innerHTML = Object.entries(BIND_LABELS).map(([action, label]) => `
+        <div class="bind-row">
+          <span>${label}</span>
+          <span class="bind-key ${listeningAction === action ? 'listening' : ''}" onclick="startRebind('${action}')">
+            ${listeningAction === action ? 'Press key...' : (keybinds[action] || 'Unbound')}
+          </span>
+        </div>
+      `).join("");
+    }
+
+    function startRebind(action) {
+      listeningAction = action;
+      renderBinds();
+    }
+
+    function resetBinds() {
+      keybinds = { ...DEFAULT_BINDS };
+      saveBinds();
+      renderBinds();
+    }
+
+    function triggerRumble(strong, weak, duration = 250) {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const pad = pads.find(p => p && p.connected);
+      const stat = document.getElementById("statRumble");
+      if (pad && pad.vibrationActuator) {
+        pad.vibrationActuator.playEffect("dual-rumble", {
+          startDelay: 0,
+          duration,
+          strongMagnitude: strong,
+          weakMagnitude: weak
+        }).catch(() => {});
+        stat.textContent = `${Math.round(strong * 100)}% / ${Math.round(weak * 100)}%`;
+        setTimeout(() => { stat.textContent = "Idle"; }, duration + 50);
+      } else {
+        stat.textContent = "No Actuator";
+      }
+    }
+
+    function testRumble() {
+      triggerRumble(0.8, 0.5, 300);
+    }
+
+    function setVolume(val) {
+      videoEl.volume = parseFloat(val);
+      videoEl.muted = videoEl.volume === 0;
+      document.getElementById("muteBtn").textContent = videoEl.muted ? "🔇" : "🔊";
+    }
+
+    function toggleMute() {
+      videoEl.muted = !videoEl.muted;
+      document.getElementById("muteBtn").textContent = videoEl.muted ? "🔇" : "🔊";
+    }
 
     async function loadProfiles() {
       const res = await fetch("/api/psn/profiles");
@@ -306,7 +548,7 @@
             <strong>${c.name}</strong>
             <span class="pill ${c.status}">${c.status}</span>
           </div>
-          <div class="meta">${c.console_type} • ${c.ip}</div>
+          <div class="meta">${c.console_type} • ${c.ip} • ${c.resolution || '1080p'}@${c.fps || 60}</div>
           <div class="card-actions">
             <button class="btn btn-primary" onclick="connectStream('${c.ip}')">Connect</button>
             ${c.ip !== 'test-pattern' ? `
@@ -350,10 +592,23 @@
 
       pc = new RTCPeerConnection();
       dc = pc.createDataChannel("gamepad", { ordered: false, maxRetransmits: 0 });
-      pc.addTransceiver("video", { direction: "recvonly" });
+      dc.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === "rumble") {
+            triggerRumble(msg.strong || 0, msg.weak || 0, msg.duration || 250);
+          }
+        } catch {}
+      };
 
+      pc.addTransceiver("video", { direction: "recvonly" });
+      pc.addTransceiver("audio", { direction: "recvonly" });
+
+      const remoteStream = new MediaStream();
+      videoEl.srcObject = remoteStream;
       pc.ontrack = (evt) => {
-        document.getElementById("streamVideo").srcObject = evt.streams[0];
+        remoteStream.addTrack(evt.track);
+        videoEl.play().catch(() => {});
       };
       pc.onconnectionstatechange = () => {
         document.getElementById("statState").textContent = pc.connectionState;
@@ -384,7 +639,7 @@
       if (statsTimer) clearInterval(statsTimer);
       if (dc) { dc.close(); dc = null; }
       if (pc) { pc.close(); pc = null; }
-      document.getElementById("streamVideo").srcObject = null;
+      videoEl.srcObject = null;
       document.getElementById("statState").textContent = "Idle";
       activeIp = null;
       loadConsoles();
@@ -406,6 +661,12 @@
       }, 500);
     }
 
+    function isBoundPressed(action) {
+      const code = keybinds[action];
+      if (!code) return false;
+      return keysDown.has(code) || mouseButtonsDown.has(code);
+    }
+
     function pollInputs() {
       let lx = 0, ly = 0, rx = 0, ry = 0;
       const buttons = {};
@@ -422,16 +683,33 @@
           if (pad.buttons[idx]) buttons[name] = pad.buttons[idx].pressed;
         });
       } else {
-        document.getElementById("statPad").textContent = "Keyboard (WASD)";
-        if (keysDown.has("KeyA")) lx = -1;
-        if (keysDown.has("KeyD")) lx = 1;
-        if (keysDown.has("KeyW")) ly = -1;
-        if (keysDown.has("KeyS")) ly = 1;
-        buttons.CROSS = keysDown.has("Space") || keysDown.has("Enter");
-        buttons.CIRCLE = keysDown.has("Escape") || keysDown.has("Backspace");
+        document.getElementById("statPad").textContent =
+          document.pointerLockElement === videoEl ? "KB + Mouse Aim" : "Keyboard";
+        if (isBoundPressed("L_LEFT")) lx -= 1;
+        if (isBoundPressed("L_RIGHT")) lx += 1;
+        if (isBoundPressed("L_UP")) ly -= 1;
+        if (isBoundPressed("L_DOWN")) ly += 1;
+
+        // Convert pointer-lock mouse delta to Right Stick deflection
+        if (mouseDx !== 0 || mouseDy !== 0) {
+          const scale = (mouseConfig.sensitivity || 1.0) / 28.0;
+          rx = Math.max(-1, Math.min(1, mouseDx * scale));
+          ry = Math.max(-1, Math.min(1, mouseDy * scale * (mouseConfig.invertY ? -1 : 1)));
+          mouseDx *= 0.25;
+          mouseDy *= 0.25;
+          if (Math.abs(mouseDx) < 0.2) mouseDx = 0;
+          if (Math.abs(mouseDy) < 0.2) mouseDy = 0;
+        }
+
+        Object.keys(DEFAULT_BINDS).forEach((action) => {
+          if (!action.startsWith("L_")) {
+            buttons[action] = isBoundPressed(action);
+          }
+        });
       }
 
-      document.getElementById("statStick").textContent = `${lx.toFixed(2)}, ${ly.toFixed(2)}`;
+      document.getElementById("statStick").textContent =
+        `${lx.toFixed(1)},${ly.toFixed(1)} | ${rx.toFixed(1)},${ry.toFixed(1)}`;
       if (dc && dc.readyState === "open") {
         dc.send(JSON.stringify({ lx, ly, rx, ry, buttons }));
       }
@@ -450,6 +728,11 @@
 
     function openPsnModal() { document.getElementById("psnModal").classList.add("open"); }
     function openAddModal() { document.getElementById("addModal").classList.add("open"); }
+    function openBindsModal() {
+      listeningAction = null;
+      renderBinds();
+      document.getElementById("bindsModal").classList.add("open");
+    }
     function openPairModal(ip) {
       if (!savedProfiles.length) {
         alert("Sign in to your PSN account in the sidebar first.");
@@ -463,6 +746,7 @@
       document.getElementById("pairModal").classList.add("open");
     }
     function closeModals() {
+      listeningAction = null;
       document.querySelectorAll(".modal-bg").forEach(m => m.classList.remove("open"));
     }
 
@@ -473,7 +757,9 @@
         body: JSON.stringify({
           name: document.getElementById("cName").value || "PlayStation",
           ip: document.getElementById("cIp").value.trim(),
-          console_type: document.getElementById("cType").value
+          console_type: document.getElementById("cType").value,
+          resolution: document.getElementById("cRes").value,
+          fps: parseInt(document.getElementById("cFps").value, 10)
         })
       });
       closeModals();
