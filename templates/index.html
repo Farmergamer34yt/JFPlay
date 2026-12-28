@@ -2,8 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>JFPlay // Remote Play Console</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>JFPlay</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/static/icon.png" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <meta name="theme-color" content="#111827" />
   <style>
     :root {
       --bg: #0b0f17;
@@ -202,12 +206,44 @@
     .bind-key.listening { border-color: var(--warn); color: var(--warn); }
     .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; }
     .check-row input { width: auto; }
+    .modal .hint { font-size: 0.76rem; color: var(--muted); line-height: 1.5; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .brand h1 { display: flex; align-items: center; gap: 8px; letter-spacing: 0; }
+    .brand img { width: 28px; height: 28px; }
+    #notice {
+      position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 90; max-width: min(520px, 92vw);
+      background: var(--panel-2); border: 1px solid var(--accent); border-radius: 8px; padding: 10px 14px; font-size: 0.85rem;
+    }
+    #notice:empty { display: none; }
+    .overlay-msg { position: absolute; color: var(--muted); font-size: 0.95rem; text-align: center; padding: 20px; pointer-events: none; }
+    #menuBtn { display: none; }
+    #touchPad { position: absolute; inset: 0; display: none; touch-action: none; user-select: none; -webkit-user-select: none; pointer-events: none; }
+    #touchPad.on { display: block; }
+    #touchPad button, .stick { pointer-events: auto; position: absolute; border: 1px solid rgba(255,255,255,.35); background: rgba(17,24,39,.45); color: #fff; touch-action: none; }
+    #touchPad button { width: 50px; height: 50px; border-radius: 50%; font-size: 1.05rem; }
+    #touchPad button.wide { width: 62px; height: 36px; border-radius: 9px; font-size: .8rem; }
+    #touchPad button.down { background: rgba(56,189,248,.65); }
+    .stick { width: 116px; height: 116px; border-radius: 50%; }
+    .stick i { position: absolute; left: 33px; top: 33px; width: 48px; height: 48px; border-radius: 50%; background: rgba(255,255,255,.4); }
+    @media (max-width: 820px), (max-height: 500px) {
+      body { grid-template-columns: 1fr; height: 100dvh; }
+      main { height: 100dvh; }
+      aside { position: fixed; inset: 0 auto 0 0; width: min(300px, 88vw); z-index: 40; transform: translateX(-102%); transition: transform .15s; }
+      aside.open { transform: none; }
+      #menuBtn { display: inline-block; }
+      .toolbar { flex-wrap: nowrap; overflow-x: auto; padding: 6px 8px; }
+      .quick-keys { flex-wrap: nowrap; }
+      .toolbar .btn { white-space: nowrap; min-height: 38px; }
+      .telemetry { top: 6px; right: 6px; width: 205px; font-size: .68rem; padding: 8px; }
+      .modal, .modal.wide { width: 94vw; }
+      .grid-3, .bind-grid { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
-  <aside>
+  <aside id="sidebar">
     <div class="brand">
-      <h1>JFPLAY // PS</h1>
+      <h1><img src="/static/icon.svg" alt="" />JFPlay</h1>
       <button class="btn btn-primary" onclick="openAddModal()">+ Console</button>
     </div>
 
@@ -226,34 +262,42 @@
   <main>
     <div class="toolbar">
       <div class="quick-keys">
+        <button class="btn" id="menuBtn" onclick="document.getElementById('sidebar').classList.toggle('open')">Consoles</button>
         <button class="btn" onclick="tapButton('PS')">PS Home</button>
         <button class="btn" onclick="tapButton('TOUCHPAD')">Touchpad</button>
         <button class="btn" onclick="tapButton('SHARE')">Create</button>
         <button class="btn" onclick="tapButton('OPTIONS')">Options</button>
         <button class="btn" id="mouseAimBtn" onclick="toggleMouseAim()">Mouse Aim: OFF</button>
-        <button class="btn btn-primary" onclick="openSettingsModal('stream')">⚙ Settings</button>
+        <button class="btn btn-primary" onclick="openSettingsModal('stream')">Settings</button>
+        <button class="btn" id="touchBtn" onclick="toggleTouch()">Touch controls</button>
       </div>
       <div class="quick-keys">
         <div class="vol-wrap">
-          <button class="btn" id="muteBtn" onclick="toggleMute()">🔊</button>
-          <input type="range" id="volSlider" min="0" max="1" step="0.05" value="1" oninput="setVolume(this.value)" />
+          <button class="btn" id="muteBtn" onclick="toggleMute()">Mute</button>
+          <input type="range" id="volSlider" min="0" max="1" step="0.05" value="1" aria-label="Volume" oninput="setVolume(this.value)" />
         </div>
-        <button class="btn" onclick="toggleTelemetry()">Telemetry</button>
+        <button class="btn" onclick="toggleTelemetry()">Stats</button>
         <button class="btn" onclick="toggleFullscreen()">Fullscreen</button>
         <button class="btn btn-danger" onclick="disconnectStream()">Disconnect</button>
       </div>
     </div>
 
     <div class="viewport" id="viewport">
-      <video id="streamVideo" autoplay playsinline></video>
+      <video id="streamVideo" autoplay playsinline muted></video>
+      <audio id="streamAudio" autoplay></audio>
+      <div class="overlay-msg" id="overlayMsg">Pick a console to start playing.</div>
+      <div id="touchPad"></div>
       <div class="telemetry" id="telemetryBox">
-        <strong style="color:var(--accent)">LIVE TELEMETRY</strong>
         <div class="telemetry-row"><span>State</span><span id="statState">Idle</span></div>
-        <div class="telemetry-row"><span>Profile</span><span id="statProfile">1080p@60 (default)</span></div>
-        <div class="telemetry-row"><span>Video FPS</span><span id="statFps">0</span></div>
-        <div class="telemetry-row"><span>RTT</span><span id="statRtt">-- ms</span></div>
-        <div class="telemetry-row"><span>Input</span><span id="statPad">Auto</span></div>
-        <div class="telemetry-row"><span>L / R Stick</span><span id="statStick">0.0,0.0 | 0.0,0.0</span></div>
+        <div class="telemetry-row"><span>Profile</span><span id="statProfile"></span></div>
+        <div class="telemetry-row"><span>Video</span><span id="statMode">--</span></div>
+        <div class="telemetry-row"><span>Picture</span><span id="statFps">--</span></div>
+        <div class="telemetry-row"><span>Bitrate</span><span id="statRate">--</span></div>
+        <div class="telemetry-row"><span>Network round trip</span><span id="statRtt">--</span></div>
+        <div class="telemetry-row"><span>Browser buffer</span><span id="statBuf">--</span></div>
+        <div class="telemetry-row"><span>Decode</span><span id="statDec">--</span></div>
+        <div class="telemetry-row"><span>Lost packets</span><span id="statLoss">--</span></div>
+        <div class="telemetry-row"><span>Input</span><span id="statPad">--</span></div>
         <div class="telemetry-row"><span>Rumble</span><span id="statRumble">Idle</span></div>
       </div>
     </div>
@@ -279,10 +323,10 @@
         <div>
           <label>Quick Presets</label>
           <div class="preset-row">
-            <button class="btn" onclick="applyPreset('competitive')">⚡ Competitive (720p@60 Low-Lat)</button>
-            <button class="btn" onclick="applyPreset('balanced')">🎮 Balanced (1080p@60)</button>
-            <button class="btn" onclick="applyPreset('quality')">✨ High Quality (1080p@60 VH)</button>
-            <button class="btn" onclick="applyPreset('saver')">📶 Bandwidth Saver (540p@30)</button>
+            <button class="btn" onclick="applyPreset('competitive')">Lowest delay (720p60)</button>
+            <button class="btn" onclick="applyPreset('balanced')">Balanced (1080p60)</button>
+            <button class="btn" onclick="applyPreset('quality')">Best picture (1080p60)</button>
+            <button class="btn" onclick="applyPreset('saver')">Slow connection (540p30)</button>
           </div>
         </div>
         <div class="grid-3">
@@ -314,14 +358,18 @@
             </select>
           </div>
         </div>
-        <div class="grid-2">
-          <div>
-            <label>Video Frame Buffer (1 = Lowest Latency): <span id="vBufVal">2</span></label>
-            <input type="range" id="cfgVBuf" min="1" max="4" step="1" oninput="saveSettings()" />
-          </div>
-          <div style="display:flex; align-items:center; padding-top:16px;">
-            <label class="check-row"><input type="checkbox" id="cfgHdr" onchange="saveSettings()" /> Enable HDR (if supported)</label>
-          </div>
+        <div>
+          <label for="cfgMode">Video path</label>
+          <select id="cfgMode" onchange="saveSettings()">
+            <option value="direct">Direct (fastest)</option>
+            <option value="compat">Compatibility (re-encoded on the server)</option>
+          </select>
+          <p class="hint" style="margin-top:6px">Direct sends the console's own video to your browser. Use Compatibility only if the picture stays black.</p>
+        </div>
+        <div>
+          <label for="cfgPlayout">Smoothing: <span id="playoutVal">Off</span></label>
+          <input type="range" id="cfgPlayout" min="0" max="100" step="10" oninput="saveSettings()" />
+          <p class="hint">Off gives the least delay. Raise it if the picture stutters on Wi-Fi.</p>
         </div>
         <div style="display:flex; justify-content:flex-end; gap:8px;">
           <button class="btn btn-primary" onclick="applyAndReconnect()">Apply &amp; Reconnect Active Stream</button>
@@ -359,15 +407,9 @@
 
       <!-- AUDIO & RUMBLE TAB -->
       <div class="tab-panel" id="tab-audio">
-        <div class="grid-2">
-          <div>
-            <label>Audio Buffer (chunks): <span id="aBufVal">6</span></label>
-            <input type="range" id="cfgABuf" min="2" max="14" step="1" oninput="saveSettings()" />
-          </div>
-          <div>
-            <label>Rumble Intensity: <span id="rumbleVal">100%</span></label>
-            <input type="range" id="cfgRumbleGain" min="0" max="1" step="0.1" oninput="saveSettings()" />
-          </div>
+        <div>
+          <label>Rumble Intensity: <span id="rumbleVal">100%</span></label>
+          <input type="range" id="cfgRumbleGain" min="0" max="1" step="0.1" oninput="saveSettings()" />
         </div>
         <label class="check-row"><input type="checkbox" id="cfgRumble" onchange="saveSettings()" /> Enable Controller Vibration (Rumble)</label>
         <div style="display:flex; gap:8px;">
@@ -395,7 +437,7 @@
             <input type="range" id="cfgContrast" min="50" max="150" step="5" oninput="saveSettings()" />
           </div>
         </div>
-        <label class="check-row"><input type="checkbox" id="cfgShowTel" onchange="saveSettings()" /> Show Live Telemetry Overlay</label>
+        <label class="check-row"><input type="checkbox" id="cfgShowTel" onchange="saveSettings()" /> Show stats over the video</label>
       </div>
     </div>
   </div>
@@ -461,6 +503,8 @@
     </div>
   </div>
 
+  <div id="notice" role="status" aria-live="polite"></div>
+
   <script>
     let pc = null;
     let dc = null;
@@ -472,6 +516,36 @@
     let mouseDx = 0;
     let mouseDy = 0;
 
+    let mode = "direct";
+    let forcedCompat = false;
+    let retries = 0;
+    let retryTimer = null;
+    let wakeLock = null;
+    let inputSeq = 0;
+    let lastSent = "";
+    let lastSentAt = 0;
+    let connectId = 0;
+    const tapped = new Map();
+    const touch = { on: false, buttons: new Set(), lx: 0, ly: 0, rx: 0, ry: 0 };
+    const audioEl = document.getElementById("streamAudio");
+    const $ = (id) => document.getElementById(id);
+    const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+    let noticeTimer;
+    function notice(text) {
+      $("notice").textContent = text;
+      clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => { $("notice").textContent = ""; }, 7000);
+    }
+    async function call(url, options) {
+      let res;
+      try { res = await fetch(url, options); } catch { throw new Error("Could not reach the JFPlay server."); }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Something went wrong.");
+      return data;
+    }
+    const post = (url, body) => call(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+
     const keysDown = new Set();
     const mouseButtonsDown = new Set();
 
@@ -479,9 +553,8 @@
       resolution: "1080p",
       fps: 60,
       quality: "default",
-      video_buffer: 2,
-      audio_buffer: 6,
-      hdr: false,
+      mode: "direct",
+      playout: 0,
       inputMode: "auto",
       deadzone: 0.08,
       sensitivity: 1.0,
@@ -537,9 +610,10 @@
       document.getElementById("cfgRes").value = settings.resolution;
       document.getElementById("cfgFps").value = String(settings.fps);
       document.getElementById("cfgQuality").value = settings.quality;
-      document.getElementById("cfgVBuf").value = settings.video_buffer;
-      document.getElementById("vBufVal").textContent = settings.video_buffer;
-      document.getElementById("cfgHdr").checked = settings.hdr;
+      $("cfgMode").value = settings.mode;
+      $("cfgPlayout").value = settings.playout;
+      $("playoutVal").textContent = settings.playout ? `${settings.playout} ms` : "Off";
+      applyPlayout();
 
       document.getElementById("cfgInputMode").value = settings.inputMode;
       document.getElementById("cfgDeadzone").value = settings.deadzone;
@@ -548,8 +622,6 @@
       document.getElementById("sensVal").textContent = Number(settings.sensitivity).toFixed(1);
       document.getElementById("cfgInvertY").checked = settings.invertY;
 
-      document.getElementById("cfgABuf").value = settings.audio_buffer;
-      document.getElementById("aBufVal").textContent = settings.audio_buffer;
       document.getElementById("cfgRumble").checked = settings.rumbleEnabled;
       document.getElementById("cfgRumbleGain").value = settings.rumbleGain;
       document.getElementById("rumbleVal").textContent = `${Math.round(settings.rumbleGain * 100)}%`;
@@ -567,15 +639,15 @@
       settings.resolution = document.getElementById("cfgRes").value;
       settings.fps = parseInt(document.getElementById("cfgFps").value, 10);
       settings.quality = document.getElementById("cfgQuality").value;
-      settings.video_buffer = parseInt(document.getElementById("cfgVBuf").value, 10);
-      settings.hdr = document.getElementById("cfgHdr").checked;
+      settings.mode = $("cfgMode").value;
+      settings.playout = parseInt($("cfgPlayout").value, 10);
+      forcedCompat = false;
 
       settings.inputMode = document.getElementById("cfgInputMode").value;
       settings.deadzone = parseFloat(document.getElementById("cfgDeadzone").value);
       settings.sensitivity = parseFloat(document.getElementById("cfgSens").value);
       settings.invertY = document.getElementById("cfgInvertY").checked;
 
-      settings.audio_buffer = parseInt(document.getElementById("cfgABuf").value, 10);
       settings.rumbleEnabled = document.getElementById("cfgRumble").checked;
       settings.rumbleGain = parseFloat(document.getElementById("cfgRumbleGain").value);
 
@@ -590,10 +662,10 @@
 
     function applyPreset(name) {
       const presets = {
-        competitive: { resolution: "720p", fps: 60, quality: "low", video_buffer: 1, audio_buffer: 4 },
-        balanced: { resolution: "1080p", fps: 60, quality: "default", video_buffer: 2, audio_buffer: 6 },
-        quality: { resolution: "1080p", fps: 60, quality: "very_high", video_buffer: 3, audio_buffer: 8 },
-        saver: { resolution: "540p", fps: 30, quality: "very_low", video_buffer: 2, audio_buffer: 6 }
+        competitive: { resolution: "720p", fps: 60, quality: "high", playout: 0 },
+        balanced: { resolution: "1080p", fps: 60, quality: "default", playout: 0 },
+        quality: { resolution: "1080p", fps: 60, quality: "very_high", playout: 20 },
+        saver: { resolution: "540p", fps: 30, quality: "very_low", playout: 40 }
       };
       Object.assign(settings, presets[name]);
       localStorage.setItem("jfplay_settings", JSON.stringify(settings));
@@ -631,10 +703,12 @@
       }
       if (document.activeElement && ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
       if (Object.values(keybinds).includes(e.code)) e.preventDefault();
+      if (e.repeat) return;
       keysDown.add(e.code);
+      sendInput();
     });
 
-    window.addEventListener("keyup", (e) => keysDown.delete(e.code));
+    window.addEventListener("keyup", (e) => { keysDown.delete(e.code); sendInput(); });
 
     window.addEventListener("mousedown", (e) => {
       if (listeningAction) {
@@ -648,11 +722,12 @@
       if (e.target === videoEl || document.pointerLockElement === videoEl) {
         e.preventDefault();
         mouseButtonsDown.add(`Mouse${e.button}`);
+        sendInput();
       }
     });
 
-    window.addEventListener("mouseup", (e) => mouseButtonsDown.delete(`Mouse${e.button}`));
-    window.addEventListener("blur", () => { keysDown.clear(); mouseButtonsDown.clear(); });
+    window.addEventListener("mouseup", (e) => { mouseButtonsDown.delete(`Mouse${e.button}`); sendInput(); });
+    window.addEventListener("blur", () => { keysDown.clear(); mouseButtonsDown.clear(); sendInput(); });
 
     videoEl.addEventListener("contextmenu", (e) => e.preventDefault());
     window.addEventListener("mousemove", (e) => {
@@ -664,9 +739,10 @@
 
     videoEl.addEventListener("click", () => {
       if (mouseAimEnabled && document.pointerLockElement !== videoEl) {
-        videoEl.requestPointerLock();
+        lockPointer();
       }
       if (videoEl.paused && videoEl.srcObject) videoEl.play().catch(() => {});
+      if (audioEl.paused && audioEl.srcObject) audioEl.play().catch(() => {});
     });
 
     document.addEventListener("pointerlockchange", () => {
@@ -676,13 +752,19 @@
       btn.textContent = locked ? "Mouse Aim: LOCKED (Esc)" : (mouseAimEnabled ? "Mouse Aim: ON (Click Video)" : "Mouse Aim: OFF");
     });
 
+    function lockPointer() {
+      // Raw movement skips the system's mouse acceleration. Not every browser offers it.
+      const p = videoEl.requestPointerLock({ unadjustedMovement: true });
+      if (p && p.catch) p.catch(() => videoEl.requestPointerLock());
+    }
+
     function toggleMouseAim() {
       mouseAimEnabled = !mouseAimEnabled;
       const btn = document.getElementById("mouseAimBtn");
       btn.classList.toggle("active", mouseAimEnabled);
       if (mouseAimEnabled) {
         btn.textContent = "Mouse Aim: ON (Click Video)";
-        videoEl.requestPointerLock();
+        lockPointer();
       } else {
         btn.textContent = "Mouse Aim: OFF";
         if (document.pointerLockElement === videoEl) document.exitPointerLock();
@@ -730,13 +812,13 @@
 
     function testRumble() { triggerRumble(0.85, 0.55, 350); }
     function setVolume(val) {
-      videoEl.volume = parseFloat(val);
-      videoEl.muted = videoEl.volume === 0;
-      document.getElementById("muteBtn").textContent = videoEl.muted ? "🔇" : "🔊";
+      audioEl.volume = parseFloat(val);
+      audioEl.muted = audioEl.volume === 0;
+      $("muteBtn").textContent = audioEl.muted ? "Unmute" : "Mute";
     }
     function toggleMute() {
-      videoEl.muted = !videoEl.muted;
-      document.getElementById("muteBtn").textContent = videoEl.muted ? "🔇" : "🔊";
+      audioEl.muted = !audioEl.muted;
+      $("muteBtn").textContent = audioEl.muted ? "Unmute" : "Mute";
     }
 
     async function loadProfiles() {
@@ -748,142 +830,188 @@
     }
 
     async function loadConsoles() {
-      const res = await fetch("/api/consoles");
-      const list = await res.json();
-      const el = document.getElementById("consoleList");
-      el.innerHTML = list.map(c => `
-        <div class="card ${activeIp === c.ip ? 'active' : ''}">
+      let list;
+      try { list = await call("/api/consoles"); } catch (e) { return notice(e.message); }
+      const ready = { awake: "On", standby: "Rest mode", offline: "Offline", unknown: "Unknown" };
+      $("consoleList").innerHTML = list.map(c => `
+        <div class="card ${activeIp === c.ip ? 'active' : ''}" data-ip="${esc(c.ip)}">
           <div class="card-head">
-            <strong>${c.name}</strong>
-            <span class="pill ${c.status}">${c.status}</span>
+            <strong>${esc(c.ip === "test-pattern" ? "Delay test" : c.name)}</strong>
+            <span class="pill ${esc(c.status)}">${esc(ready[c.status] || c.status)}</span>
           </div>
-          <div class="meta">${c.console_type} • ${c.ip}</div>
+          <div class="meta">${c.ip === "test-pattern" ? "Checks speed without a console" : `${esc(c.console_type || "PS5")} · ${esc(c.ip)}`}</div>
           <div class="card-actions">
-            <button class="btn btn-primary" onclick="connectStream('${c.ip}')">Connect</button>
+            <button class="btn btn-primary" data-do="connect">${c.status === "standby" ? "Wake and play" : "Connect"}</button>
             ${c.ip !== 'test-pattern' ? `
-              <button class="btn" onclick="wakeConsole('${c.ip}')">Wake</button>
-              <button class="btn" onclick="openPairModal('${c.ip}')">Pair</button>
-              <button class="btn btn-danger" onclick="deleteConsole('${c.ip}')">✕</button>
+              <button class="btn" data-do="wake">Wake</button>
+              <button class="btn" data-do="pair">Pair</button>
+              <button class="btn btn-danger" data-do="remove">Remove</button>
             ` : ''}
           </div>
         </div>
       `).join("");
     }
+    $("consoleList").addEventListener("click", (e) => {
+      const what = e.target.dataset.do;
+      const ip = e.target.closest(".card")?.dataset.ip;
+      if (!what || !ip) return;
+      if (what === "connect") { retries = 0; forcedCompat = false; $("sidebar").classList.remove("open"); connectStream(ip); }
+      if (what === "wake") wakeConsole(ip);
+      if (what === "pair") openPairModal(ip);
+      if (what === "remove" && confirm("Remove this console from JFPlay?")) deleteConsole(ip);
+    });
 
     async function openSonyLogin() {
-      const res = await fetch("/api/psn/login-url");
-      const data = await res.json();
-      if (data.url) window.open(data.url, "_blank", "noopener");
-      else alert(data.detail || "Could not get Sony login URL");
+      try { window.open((await call("/api/psn/login-url")).url, "_blank", "noopener"); } catch (e) { notice(e.message); }
     }
 
     async function submitPsnLogin() {
-      const redirect_url = document.getElementById("psnRedirectUrl").value.trim();
-      const res = await fetch("/api/psn/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ redirect_url })
-      });
-      const data = await res.json();
-      alert(data.message || data.detail);
-      if (res.ok) {
-        document.getElementById("psnRedirectUrl").value = "";
+      try {
+        const data = await post("/api/psn/login", { redirect_url: $("psnRedirectUrl").value.trim() });
+        $("psnRedirectUrl").value = "";
         closeModals();
         loadProfiles();
+        notice(data.message);
+      } catch (e) { notice(e.message); }
+    }
+
+    function applyPlayout() {
+      if (!pc) return;
+      for (const r of pc.getReceivers()) {
+        try { r.jitterBufferTarget = settings.playout; } catch {}
+        if ("playoutDelayHint" in r) r.playoutDelayHint = settings.playout / 1000;
       }
     }
 
     async function connectStream(ip) {
-      await disconnectStream();
+      await disconnectStream(true);
+      const id = ++connectId;
       activeIp = ip;
-      document.getElementById("statState").textContent = "Connecting...";
+      mode = forcedCompat ? "compat" : settings.mode;
+      $("statState").textContent = "Connecting";
+      $("overlayMsg").textContent = "Connecting. Waking a console can take up to a minute.";
       loadConsoles();
 
-      pc = new RTCPeerConnection();
-      dc = pc.createDataChannel("gamepad", { ordered: false, maxRetransmits: 0 });
+      const peer = pc = new RTCPeerConnection();
+      dc = peer.createDataChannel("gamepad", { ordered: false, maxRetransmits: 0 });
+      dc.onopen = () => { inputSeq = 0; lastSent = ""; };
       dc.onmessage = (evt) => {
         try {
           const msg = JSON.parse(evt.data);
-          if (msg.type === "rumble") {
-            triggerRumble(msg.strong || 0, msg.weak || 0, msg.duration || 250);
-          }
+          if (msg.type === "rumble") triggerRumble(msg.strong || 0, msg.weak || 0, msg.duration || 250);
         } catch {}
       };
-
-      pc.addTransceiver("video", { direction: "recvonly" });
-      pc.addTransceiver("audio", { direction: "recvonly" });
-
-      const remoteStream = new MediaStream();
-      videoEl.srcObject = remoteStream;
-      pc.ontrack = (evt) => {
-        remoteStream.addTrack(evt.track);
-        videoEl.play().catch(() => {});
+      peer.addTransceiver("video", { direction: "recvonly" });
+      peer.addTransceiver("audio", { direction: "recvonly" });
+      peer.ontrack = (evt) => {
+        const el = evt.track.kind === "video" ? videoEl : audioEl;
+        el.srcObject = new MediaStream([evt.track]);
+        el.play().catch(() => { if (el === audioEl) notice("Click the video to turn on sound."); });
+        applyPlayout();
       };
-      pc.onconnectionstatechange = () => {
-        document.getElementById("statState").textContent = pc.connectionState;
+      peer.onconnectionstatechange = () => {
+        if (peer !== pc) return;
+        $("statState").textContent = peer.connectionState;
+        if (peer.connectionState === "connected") { retries = 0; watchForPicture(ip, id); keepAwake(); }
+        if (peer.connectionState === "failed") retry(ip);
       };
 
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-
-      const res = await fetch("/api/webrtc/offer", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sdp: pc.localDescription.sdp,
-          type: pc.localDescription.type,
-          ip,
-          stream_config: {
-            resolution: settings.resolution,
-            fps: settings.fps,
-            quality: settings.quality,
-            hdr: settings.hdr,
-            video_buffer: settings.video_buffer,
-            audio_buffer: settings.audio_buffer
-          }
-        })
-      });
-
-      if (!res.ok) {
-        const err = await res.json();
-        alert("Stream error: " + (err.detail || res.statusText));
+      try {
+        await peer.setLocalDescription(await peer.createOffer());
+        const answer = await post("/api/webrtc/offer", {
+          sdp: peer.localDescription.sdp, type: peer.localDescription.type, ip,
+          stream_config: { resolution: settings.resolution, fps: settings.fps, quality: settings.quality, mode }
+        });
+        if (peer !== pc) return;
+        mode = answer.mode;
+        await peer.setRemoteDescription({ type: answer.type, sdp: unsync(answer.sdp) });
+        startTelemetry();
+      } catch (e) {
+        if (peer !== pc) return;
+        notice(e.message);
         await disconnectStream();
+      }
+    }
+
+    // Browsers hold video back to line it up with sound. Separate stream names turn that off.
+    function unsync(sdp) {
+      return sdp.split(/(?=^m=)/m).map((part) => part.startsWith("m=audio")
+        ? part.replace(/^(a=(?:ssrc:\d+ )?msid:)\S+/gm, "$1jfplay-audio").replace(/^(a=ssrc:\d+ cname:)\S+/gm, "$1jfplay-audio")
+        : part).join("");
+    }
+
+    function watchForPicture(ip, id) {
+      setTimeout(() => {
+        if (id !== connectId || !pc || videoEl.videoWidth || mode !== "direct" || ip === "test-pattern") return;
+        forcedCompat = true;
+        notice("No picture in Direct mode. Switching to Compatibility mode.");
+        connectStream(ip);
+      }, 8000);
+    }
+
+    function retry(ip) {
+      if (retries >= 5) {
+        notice("The connection dropped and could not be restored.");
+        disconnectStream();
         return;
       }
-
-      const answer = await res.json();
-      await pc.setRemoteDescription(answer);
-      startTelemetry();
+      retries += 1;
+      $("overlayMsg").textContent = "Connection lost. Reconnecting.";
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => connectStream(ip), 500 * retries);
     }
 
-    async function disconnectStream() {
+    async function keepAwake() {
+      try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
+    }
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && pc) keepAwake(); });
+
+    async function disconnectStream(quiet = false) {
       const ipToClose = activeIp;
-      if (statsTimer) clearInterval(statsTimer);
+      connectId += 1;
+      clearTimeout(retryTimer);
+      clearInterval(statsTimer);
       if (dc) { dc.close(); dc = null; }
-      if (pc) { pc.close(); pc = null; }
+      if (pc) { const old = pc; pc = null; old.close(); }
       videoEl.srcObject = null;
-      document.getElementById("statState").textContent = "Idle";
+      audioEl.srcObject = null;
+      wakeLock?.release().catch(() => {});
+      wakeLock = null;
       activeIp = null;
-      if (ipToClose && ipToClose !== "test-pattern") {
-        await fetch(`/api/disconnect/${ipToClose}`, { method: "POST" }).catch(() => {});
-      }
+      if (ipToClose) await fetch(`/api/disconnect/${encodeURIComponent(ipToClose)}`, { method: "POST" }).catch(() => {});
+      if (quiet) return;
+      $("statState").textContent = "Idle";
+      $("overlayMsg").textContent = "Pick a console to start playing.";
       loadConsoles();
     }
+    videoEl.addEventListener("playing", () => { $("overlayMsg").textContent = ""; });
 
     function startTelemetry() {
-      if (statsTimer) clearInterval(statsTimer);
+      clearInterval(statsTimer);
+      let prev = null;
       statsTimer = setInterval(async () => {
         if (!pc) return;
         const stats = await pc.getStats();
-        stats.forEach((report) => {
-          if (report.type === "inbound-rtp" && report.kind === "video") {
-            document.getElementById("statFps").textContent = report.framesPerSecond ?? 0;
+        stats.forEach((r) => {
+          if (r.type === "inbound-rtp" && r.kind === "video") {
+            const d = (k) => (r[k] || 0) - (prev?.[k] || 0);
+            $("statMode").textContent = mode === "direct" ? "Direct" : "Re-encoded";
+            $("statFps").textContent = r.frameWidth ? `${r.frameWidth}x${r.frameHeight} at ${r.framesPerSecond ?? 0} fps` : "--";
+            if (prev) {
+              $("statRate").textContent = `${(d("bytesReceived") * 8 / (r.timestamp - prev.timestamp) / 1000).toFixed(1)} Mbps`;
+              const shown = d("jitterBufferEmittedCount");
+              if (shown) $("statBuf").textContent = `${(d("jitterBufferDelay") / shown * 1000).toFixed(1)} ms`;
+              const decoded = d("framesDecoded");
+              if (decoded) $("statDec").textContent = `${(d("totalDecodeTime") / decoded * 1000).toFixed(1)} ms`;
+            }
+            $("statLoss").textContent = r.packetsLost ?? 0;
+            prev = r;
           }
-          if (report.type === "candidate-pair" && report.state === "succeeded" && report.currentRoundTripTime) {
-            document.getElementById("statRtt").textContent = `${Math.round(report.currentRoundTripTime * 1000)} ms`;
+          if (r.type === "candidate-pair" && r.nominated && r.currentRoundTripTime != null) {
+            $("statRtt").textContent = `${(r.currentRoundTripTime * 1000).toFixed(1)} ms`;
           }
         });
-      }, 500);
+      }, 1000);
     }
 
     function isBoundPressed(action) {
@@ -892,86 +1020,132 @@
       return keysDown.has(code) || mouseButtonsDown.has(code);
     }
 
-    function pollInputs() {
-      let lx = 0, ly = 0, rx = 0, ry = 0;
-      const buttons = {};
-      const dz = settings.deadzone || 0.08;
-
-      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-      const pad = pads.find(p => p && p.connected);
-      const usePad = pad && (settings.inputMode === "auto" || settings.inputMode === "gamepad");
-      const useKbm = settings.inputMode === "auto" || settings.inputMode === "kbm";
-
-      if (usePad) {
-        lx = Math.abs(pad.axes[0]) > dz ? pad.axes[0] : 0;
-        ly = Math.abs(pad.axes[1]) > dz ? pad.axes[1] : 0;
-        rx = Math.abs(pad.axes[2]) > dz ? pad.axes[2] : 0;
-        ry = Math.abs(pad.axes[3]) > dz ? pad.axes[3] : 0;
-        Object.entries(PAD_MAP).forEach(([idx, name]) => {
-          if (pad.buttons[idx]) buttons[name] = pad.buttons[idx].pressed;
-        });
-      }
-
-      if (useKbm) {
-        if (isBoundPressed("L_LEFT")) lx = -1;
-        if (isBoundPressed("L_RIGHT")) lx = 1;
-        if (isBoundPressed("L_UP")) ly = -1;
-        if (isBoundPressed("L_DOWN")) ly = 1;
-
-        if (isBoundPressed("R_LEFT")) rx = -1;
-        if (isBoundPressed("R_RIGHT")) rx = 1;
-        if (isBoundPressed("R_UP")) ry = -1;
-        if (isBoundPressed("R_DOWN")) ry = 1;
-
-        if (mouseDx !== 0 || mouseDy !== 0) {
-          const scale = (settings.sensitivity || 1.0) / 28.0;
-          rx = Math.max(-1, Math.min(1, mouseDx * scale));
-          ry = Math.max(-1, Math.min(1, mouseDy * scale * (settings.invertY ? -1 : 1)));
-          mouseDx *= 0.25;
-          mouseDy *= 0.25;
-          if (Math.abs(mouseDx) < 0.2) mouseDx = 0;
-          if (Math.abs(mouseDy) < 0.2) mouseDy = 0;
-        }
-
-        Object.keys(DEFAULT_BINDS).forEach((action) => {
-          if (!action.startsWith("L_") && !action.startsWith("R_")) {
-            buttons[action] = Boolean(buttons[action] || isBoundPressed(action));
-          }
-        });
-      }
-
-      const modeLabel = usePad && useKbm ? "Pad + KB/M" : usePad ? pad.id.slice(0, 16) : (document.pointerLockElement === videoEl ? "KB + Mouse Aim" : "Keyboard + Mouse");
-      document.getElementById("statPad").textContent = modeLabel;
-      document.getElementById("statStick").textContent = `${lx.toFixed(1)},${ly.toFixed(1)} | ${rx.toFixed(1)},${ry.toFixed(1)}`;
-
-      if (dc && dc.readyState === "open") {
-        dc.send(JSON.stringify({ lx, ly, rx, ry, buttons }));
-      }
-      requestAnimationFrame(pollInputs);
+    // Outside the deadzone the stick starts from zero, so small movements stay precise.
+    function deadzone(x, y, dz) {
+      const m = Math.hypot(x, y);
+      if (m <= dz) return [0, 0];
+      const k = Math.min(1, (m - dz) / (1 - dz)) / m;
+      return [x * k, y * k];
     }
 
-    function tapButton(name) {
-      if (!dc || dc.readyState !== "open") return;
-      dc.send(JSON.stringify({ lx: 0, ly: 0, rx: 0, ry: 0, buttons: { [name]: true } }));
-      setTimeout(() => {
-        if (dc && dc.readyState === "open") {
-          dc.send(JSON.stringify({ lx: 0, ly: 0, rx: 0, ry: 0, buttons: { [name]: false } }));
+    let padLabel = "";
+    function readInputs() {
+      let lx = 0, ly = 0, rx = 0, ry = 0;
+      const down = new Set();
+      const pad = settings.inputMode === "kbm" ? null : [...(navigator.getGamepads?.() || [])].find(p => p && p.connected);
+      if (pad) {
+        [lx, ly] = deadzone(pad.axes[0] || 0, pad.axes[1] || 0, settings.deadzone);
+        [rx, ry] = deadzone(pad.axes[2] || 0, pad.axes[3] || 0, settings.deadzone);
+        for (const idx in PAD_MAP) if (pad.buttons[idx]?.pressed) down.add(PAD_MAP[idx]);
+      }
+      if (settings.inputMode !== "gamepad") {
+        const axis = (neg, pos, now) => (isBoundPressed(neg) ? -1 : isBoundPressed(pos) ? 1 : now);
+        lx = axis("L_LEFT", "L_RIGHT", lx); ly = axis("L_UP", "L_DOWN", ly);
+        rx = axis("R_LEFT", "R_RIGHT", rx); ry = axis("R_UP", "R_DOWN", ry);
+        if (mouseX || mouseY) { rx = mouseX; ry = mouseY; }
+        for (const action in DEFAULT_BINDS) {
+          if (!/^[LR]_/.test(action) && isBoundPressed(action)) down.add(action);
         }
-      }, 90);
+      }
+      if (touch.on) {
+        if (touch.lx || touch.ly) { lx = touch.lx; ly = touch.ly; }
+        if (touch.rx || touch.ry) { rx = touch.rx; ry = touch.ry; }
+        touch.buttons.forEach((b) => down.add(b));
+      }
+      const now = performance.now();
+      for (const [name, until] of tapped) { if (now < until) down.add(name); else tapped.delete(name); }
+      padLabel = pad ? pad.id.slice(0, 18) : touch.on ? "Touch" : document.pointerLockElement === videoEl ? "Keyboard and mouse aim" : "Keyboard";
+      const r = (v) => Math.round(v * 1000) / 1000;
+      return { lx: r(lx), ly: r(ly), rx: r(rx), ry: r(ry), b: [...down].sort() };
+    }
+
+    // Mouse speed, measured over a short window, becomes right-stick deflection.
+    let mouseX = 0, mouseY = 0, mouseAt = 0;
+    function updateMouse(now) {
+      if (now - mouseAt < 8) return;
+      const scale = (settings.sensitivity || 1) / 14 * (16 / Math.max(8, Math.min(50, now - mouseAt)));
+      mouseAt = now;
+      const clamp = (v) => Math.max(-1, Math.min(1, v));
+      const ease = (old, v) => { const n = v ? v * 0.7 + old * 0.3 : old * 0.35; return Math.abs(n) < 0.03 ? 0 : n; };
+      mouseX = ease(mouseX, clamp(mouseDx * scale));
+      mouseY = ease(mouseY, clamp(mouseDy * scale * (settings.invertY ? -1 : 1)));
+      mouseDx = mouseDy = 0;
+    }
+
+    // Sends only changes, plus the full state every 40 ms in case a packet was lost.
+    function sendInput() {
+      if (!dc || dc.readyState !== "open") return;
+      const now = performance.now();
+      updateMouse(now);
+      const state = readInputs();
+      const text = JSON.stringify(state);
+      if (text === lastSent && now - lastSentAt < 40) return;
+      lastSent = text;
+      lastSentAt = now;
+      state.s = inputSeq++;
+      dc.send(JSON.stringify(state));
+    }
+    setInterval(sendInput, 4);
+    setInterval(() => { $("statPad").textContent = dc ? padLabel : "--"; }, 500);
+
+    function tapButton(name) {
+      tapped.set(name, performance.now() + 100);
+      sendInput();
+    }
+
+    // ---------- touch controls ----------
+    function buildTouch() {
+      const pad = $("touchPad");
+      const add = (name, label, css, wide) => {
+        const b = document.createElement("button");
+        b.textContent = label; b.style.cssText = css; b.setAttribute("aria-label", BIND_LABELS[name]);
+        if (wide) b.className = "wide";
+        const set = (on) => (e) => { e.preventDefault(); b.classList.toggle("down", on); touch.buttons[on ? "add" : "delete"](name); sendInput(); };
+        b.onpointerdown = set(true); b.onpointerup = b.onpointercancel = b.onlostpointercapture = set(false);
+        pad.append(b);
+      };
+      const stick = (side, css) => {
+        const el = document.createElement("div"); const knob = document.createElement("i");
+        el.className = "stick"; el.style.cssText = css; el.append(knob); pad.append(el);
+        const move = (e) => {
+          const box = el.getBoundingClientRect();
+          let x = (e.clientX - box.left - 58) / 46, y = (e.clientY - box.top - 58) / 46;
+          const m = Math.max(1, Math.hypot(x, y)); x /= m; y /= m;
+          knob.style.transform = `translate(${x * 34}px, ${y * 34}px)`;
+          touch[side + "x"] = x; touch[side + "y"] = y; sendInput();
+        };
+        const end = () => { knob.style.transform = ""; touch[side + "x"] = touch[side + "y"] = 0; sendInput(); };
+        el.onpointerdown = (e) => { e.preventDefault(); el.setPointerCapture(e.pointerId); move(e); };
+        el.onpointermove = (e) => { if (el.hasPointerCapture(e.pointerId)) move(e); };
+        el.onpointerup = el.onpointercancel = end;
+      };
+      stick("l", "left:16px;bottom:14px"); stick("r", "right:16px;bottom:14px");
+      add("UP", "↑", "left:62px;bottom:236px"); add("LEFT", "←", "left:10px;bottom:186px"); add("RIGHT", "→", "left:114px;bottom:186px"); add("DOWN", "↓", "left:62px;bottom:136px");
+      add("TRIANGLE", "△", "right:62px;bottom:236px"); add("SQUARE", "□", "right:114px;bottom:186px"); add("CIRCLE", "○", "right:10px;bottom:186px"); add("CROSS", "✕", "right:62px;bottom:136px");
+      add("L2", "L2", "left:10px;top:10px", true); add("L1", "L1", "left:80px;top:10px", true);
+      add("R2", "R2", "right:10px;top:10px", true); add("R1", "R1", "right:80px;top:10px", true);
+      add("L3", "L3", "left:144px;bottom:14px", true); add("R3", "R3", "right:144px;bottom:14px", true);
+    }
+    function toggleTouch(on = !touch.on) {
+      touch.on = on;
+      touch.buttons.clear(); touch.lx = touch.ly = touch.rx = touch.ry = 0;
+      $("touchPad").classList.toggle("on", on);
+      $("touchBtn").classList.toggle("active", on);
+      $("telemetryBox").style.top = on ? "56px" : "";
     }
 
     function openPsnModal() { document.getElementById("psnModal").classList.add("open"); }
     function openAddModal() { document.getElementById("addModal").classList.add("open"); }
     function openPairModal(ip) {
       if (!savedProfiles.length) {
-        alert("Sign in to your PSN account in the sidebar first.");
+        notice("Sign in to your PSN account first.");
         openPsnModal();
         return;
       }
       document.getElementById("pIp").value = ip;
       document.getElementById("pPin").value = "";
       document.getElementById("pUser").innerHTML = savedProfiles
-        .map(u => `<option value="${u}">${u}</option>`).join("");
+        .map(u => `<option value="${esc(u)}">${esc(u)}</option>`).join("");
       document.getElementById("pairModal").classList.add("open");
     }
     function closeModals() {
@@ -980,45 +1154,34 @@
     }
 
     async function saveConsole() {
-      await fetch("/api/consoles", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: document.getElementById("cName").value || "PlayStation",
-          ip: document.getElementById("cIp").value.trim(),
-          console_type: document.getElementById("cType").value,
-          resolution: document.getElementById("cRes").value,
-          fps: parseInt(document.getElementById("cFps").value, 10)
-        })
-      });
-      closeModals();
-      loadConsoles();
+      try {
+        await post("/api/consoles", {
+          name: $("cName").value || "PlayStation",
+          ip: $("cIp").value.trim(),
+          console_type: $("cType").value,
+          resolution: $("cRes").value,
+          fps: parseInt($("cFps").value, 10)
+        });
+        closeModals();
+        loadConsoles();
+      } catch (e) { notice(e.message); }
     }
 
     async function submitPair() {
-      const res = await fetch("/api/pair", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ip: document.getElementById("pIp").value,
-          psn_user: document.getElementById("pUser").value,
-          pin: document.getElementById("pPin").value.trim()
-        })
-      });
-      const data = await res.json();
-      alert(data.message || data.detail);
-      if (res.ok) { closeModals(); loadConsoles(); }
+      try {
+        const data = await post("/api/pair", { ip: $("pIp").value, psn_user: $("pUser").value, pin: $("pPin").value.trim() });
+        closeModals();
+        loadConsoles();
+        notice(data.message);
+      } catch (e) { notice(e.message); }
     }
 
     async function wakeConsole(ip) {
-      const res = await fetch(`/api/wake/${ip}`, { method: "POST" });
-      const data = await res.json();
-      alert(data.message || data.detail);
+      try { notice((await post(`/api/wake/${encodeURIComponent(ip)}`)).message); setTimeout(loadConsoles, 6000); } catch (e) { notice(e.message); }
     }
 
     async function deleteConsole(ip) {
-      await fetch(`/api/consoles/${ip}`, { method: "DELETE" });
-      loadConsoles();
+      try { await call(`/api/consoles/${encodeURIComponent(ip)}`, { method: "DELETE" }); loadConsoles(); } catch (e) { notice(e.message); }
     }
 
     function toggleTelemetry() {
@@ -1029,14 +1192,16 @@
 
     function toggleFullscreen() {
       const vp = document.getElementById("viewport");
-      if (!document.fullscreenElement) vp.requestFullscreen();
-      else document.exitFullscreen();
+      if (document.fullscreenElement) return document.exitFullscreen();
+      if (vp.requestFullscreen) vp.requestFullscreen().then(() => navigator.keyboard?.lock?.(["Escape", "Tab"])).catch(() => {});
+      else videoEl.webkitEnterFullscreen?.();
     }
 
     syncSettingsUI();
     loadProfiles();
     loadConsoles();
-    requestAnimationFrame(pollInputs);
+    buildTouch();
+    if (matchMedia("(pointer: coarse)").matches) toggleTouch(true);
   </script>
 </body>
 </html>

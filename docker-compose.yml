@@ -1,13 +1,40 @@
+name: jfplay
 services:
   jfplay:
-    build: .
+    image: ghcr.io/farmergamer34yt/jfplay:latest
     container_name: jfplay
-    restart: unless-stopped
     network_mode: host
+    restart: unless-stopped
     environment:
-      - PORT=8443
-      - DATA_DIR=/data
-      - DEFAULT_FPS=60
-      - DEFAULT_RESOLUTION=1080p
+      PORT: "8443"
+      DATA_DIR: /data
+      HOME: /data
+      PS5_CLIENT_VERSION: "12"
+      TZ: America/Denver
     volumes:
-      - ./data:/data
+      - type: bind
+        source: /DATA/AppData/jfplay/data
+        target: /data
+
+x-casaos:
+  id: com.farmergamer34yt.jfplay
+  main: jfplay
+  architectures:
+    - amd64
+  title:
+    en_us: JFPlay
+  tagline:
+    en_us: PlayStation Remote Play in your browser
+  description:
+    en_us: Play a PS5 or PS4 from any browser, with the console video passed straight through for the least delay.
+  category: Games
+  author: Farmergamer34yt
+  developer: Farmergamer34yt
+  icon: https://raw.githubusercontent.com/Farmergamer34yt/JFPlay/main/static/icon.png
+  scheme: https
+  port_map: "8443"
+  index: /
+  tips:
+    before_install:
+      en_us: |
+        Your browser warns about the certificate the first time, because the app makes its own.

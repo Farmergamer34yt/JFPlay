@@ -5,7 +5,9 @@ import json
 import logging
 import os
 import socket
+import sys
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -13,6 +15,7 @@ import av
 import numpy as np
 import pyee
 from aiortc import MediaStreamTrack
+from aiortc.codecs import vpx
 
 # Compatibility shim: pyremoteplay 0.7.6 expects ExecutorEventEmitter on top-level pyee,
 # while newer pyee versions (pulled in by aiortc) moved it to pyee.executor.
@@ -23,11 +26,19 @@ if not hasattr(pyee, "ExecutorEventEmitter"):
         from pyee.asyncio import AsyncIOEventEmitter as ExecutorEventEmitter
     pyee.ExecutorEventEmitter = ExecutorEventEmitter
 
+# Compatibility mode re-encodes to VP8. aiortc's stock limit of 1.5 Mbps is far too low for games.
+vpx.DEFAULT_BITRATE = 6_000_000
+vpx.MAX_BITRATE = 8_000_000
+
+# Hand frames from the receive thread to the event loop sooner (Python's default is 5 ms).
+sys.setswitchinterval(0.0005)
+
 PS5_CLIENT_VERSION = int(os.getenv("PS5_CLIENT_VERSION", "12"))
 
 PYREMOTEPLAY_ERROR = ""
 try:
     from pyremoteplay import RPDevice, protobuf as _rp_protobuf
+    from pyremoteplay.protobuf import ProtoHandler
     from pyremoteplay.receiver import AVReceiver, QueueReceiver
 
     # Patch Takion BIG payload client_version so modern PS5 firmware accepts the handshake
@@ -81,7 +92,9 @@ class ConsoleStore:
             self._save([])
 
     def _save(self, items: List[Dict[str, Any]]) -> None:
-        self.path.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        tmp.replace(self.path)
 
     def list_all(self) -> List[Dict[str, Any]]:
         try:
@@ -138,44 +151,187 @@ def probe_udp_playstation(ip: str, port: int = 9302, timeout: float = 1.0) -> Di
         sock.close()
 
 
-class TestPatternVideoTrack(MediaStreamTrack):
-    """60fps synthetic video track for testing WebRTC & Gamepad latency without a console."""
+VIDEO_CLOCK = fractions.Fraction(1, 90000)
+AUDIO_CLOCK = fractions.Fraction(1, 48000)
+NAL_IDR, NAL_SPS, NAL_PPS, NAL_AUD, NAL_FILLER = 5, 7, 8, 9, 12
+
+
+def split_nals(buf: bytes) -> List[bytes]:
+    """Split an Annex B buffer into NAL units, without start codes or zero padding."""
+    nals = []
+    start = buf.find(b"\x00\x00\x01")
+    while start != -1:
+        start += 3
+        end = buf.find(b"\x00\x00\x01", start)
+        nal = (buf[start:] if end == -1 else buf[start:end]).rstrip(b"\x00")
+        if nal:
+            nals.append(nal)
+        start = end
+    return nals
+
+
+def clean_access_unit(buf: bytes) -> tuple[bytes, bool]:
+    """Return a frame ready for WebRTC, and whether it is a keyframe.
+
+    The console library puts SPS/PPS before every frame. They are only useful before a
+    keyframe, and would make browsers mistake ordinary frames for keyframes.
+    """
+    nals = split_nals(buf)
+    key = any(n[0] & 0x1F == NAL_IDR for n in nals)
+    out, seen = [], set()
+    for nal in nals:
+        kind = nal[0] & 0x1F
+        if kind in (NAL_AUD, NAL_FILLER):
+            continue
+        if kind in (NAL_SPS, NAL_PPS):
+            if not key or nal in seen:
+                continue
+            seen.add(nal)
+        out.append(nal)
+    return b"".join(b"\x00\x00\x00\x01" + n for n in out), key
+
+
+class EncodedVideoTrack(MediaStreamTrack):
+    """Forwards H.264 frames untouched. Nothing is decoded or re-encoded on the server."""
     kind = "video"
+    MAX_QUEUED = 8
 
-    def __init__(self, fps: int = 60, width: int = 1280, height: int = 720):
+    def __init__(self, request_keyframe: Callable[[], None]):
         super().__init__()
-        self.fps = fps
-        self.width = width
-        self.height = height
-        self._start = time.monotonic()
+        self._frames: deque = deque()
+        self._ready = asyncio.Event()
+        self._request_keyframe = request_keyframe
+        self._need_key = True
+        self._start: Optional[float] = None
+        self._last_pts = -1
+        self.frames_in = 0
+        self.frames_dropped = 0
+
+    def push(self, buf: bytes) -> None:
+        self.frames_in += 1
+        data, key = clean_access_unit(buf)
+        if not data:
+            return
+        if key:
+            self._need_key = False
+            self._frames.clear()
+        elif self._need_key:
+            self.frames_dropped += 1
+            if self.frames_in % 30 == 1:
+                self._request_keyframe()
+            return
+        elif len(self._frames) >= self.MAX_QUEUED:
+            # Fallen behind: a P-frame cannot be skipped on its own, so jump to a new keyframe.
+            self.frames_dropped += len(self._frames) + 1
+            self._frames.clear()
+            self._need_key = True
+            self._request_keyframe()
+            return
+        self._frames.append((time.monotonic(), data, key))
+        self._ready.set()
+
+    async def recv(self) -> av.Packet:
+        while not self._frames:
+            self._ready.clear()
+            await self._ready.wait()
+        at, data, key = self._frames.popleft()
+        if self._start is None:
+            self._start = at
+        self._last_pts = max(self._last_pts + 1, int((at - self._start) * 90000))
+        packet = av.Packet(data)
+        packet.pts = packet.dts = self._last_pts
+        packet.time_base = VIDEO_CLOCK
+        packet.is_keyframe = key
+        return packet
+
+
+class EncodedAudioTrack(MediaStreamTrack):
+    """Forwards the console's Opus packets untouched."""
+    kind = "audio"
+
+    def __init__(self, frame_size: int = 480):
+        super().__init__()
+        self.frame_size = frame_size
+        self._queue: deque = deque(maxlen=8)
+        self._ready = asyncio.Event()
+        self._start: Optional[float] = None
         self._pts = 0
+
+    def push(self, buf: bytes) -> None:
+        self._queue.append((time.monotonic(), buf))
+        self._ready.set()
+
+    async def recv(self) -> av.Packet:
+        while not self._queue:
+            self._ready.clear()
+            await self._ready.wait()
+        at, data = self._queue.popleft()
+        if self._start is None:
+            self._start = at
+        wall = int((at - self._start) * 48000)
+        if abs(wall - self._pts) > 4800:
+            self._pts = max(self._pts, wall)
+        packet = av.Packet(data)
+        packet.pts = packet.dts = self._pts
+        packet.time_base = AUDIO_CLOCK
+        self._pts += self.frame_size
+        return packet
+
+
+class TestPattern:
+    """Synthetic H.264 source that uses the same path as a console, for measuring latency without one."""
+
+    def __init__(self, sink: Callable[[bytes], None], fps: int = 60, width: int = 1280, height: int = 720):
+        self.sink, self.fps, self.width, self.height = sink, fps, width, height
         self.last_input: Dict[str, Any] = {}
+        self.force_key = True
+        self._task: Optional[asyncio.Task] = None
+        codec = av.CodecContext.create("libx264", "w")
+        codec.width, codec.height, codec.pix_fmt = width, height, "yuv420p"
+        codec.bit_rate = 6_000_000
+        codec.framerate = fractions.Fraction(fps, 1)
+        codec.time_base = fractions.Fraction(1, fps)
+        codec.options = {"preset": "ultrafast", "tune": "zerolatency", "g": "100000"}
+        self._codec = codec
 
-    async def recv(self) -> av.VideoFrame:
-        self._pts += 1
-        target_time = self._start + (self._pts / self.fps)
-        wait = target_time - time.monotonic()
-        if wait > 0:
-            await asyncio.sleep(wait)
+    def _render(self, n: int) -> bytes:
+        w, h = self.width, self.height
+        img = np.full((h * 3 // 2, w), 128, dtype=np.uint8)
+        img[:h] = 28
+        x = (n * 14) % w
+        img[:h, max(0, x - 6):x + 6] = 170
+        cx = int(w / 2 + float(self.last_input.get("lx", 0.0)) * 260)
+        cy = int(h / 2 + float(self.last_input.get("ly", 0.0)) * 180)
+        img[max(0, cy - 18):cy + 18, max(0, cx - 18):cx + 18] = 150
+        if self.last_input.get("buttons"):
+            img[40:160, 40:160] = 235
+        frame = av.VideoFrame.from_ndarray(img, format="yuv420p")
+        frame.pts = n
+        if self.force_key:
+            self.force_key = False
+            frame.pict_type = av.video.frame.PictureType.I
+        return b"".join(bytes(p) for p in self._codec.encode(frame))
 
-        img = np.zeros((self.height, self.width, 3), dtype=np.uint8)
-        img[:, :, 0] = 15
-        img[:, :, 1] = 20
-        img[:, :, 2] = 32
+    async def _run(self) -> None:
+        start, n = time.monotonic(), 0
+        while True:
+            n += 1
+            wait = start + n / self.fps - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            elif wait < -0.5:
+                start = time.monotonic() - n / self.fps
+            self.sink(await asyncio.to_thread(self._render, n))
 
-        x = (self._pts * 14) % self.width
-        img[:, max(0, x - 6):min(self.width, x + 6), :] = [56, 189, 248]
+    def start(self) -> None:
+        self._task = asyncio.create_task(self._run())
 
-        lx = float(self.last_input.get("lx", 0.0))
-        ly = float(self.last_input.get("ly", 0.0))
-        cx = int(self.width / 2 + lx * 260)
-        cy = int(self.height / 2 + ly * 180)
-        img[max(0, cy - 18):min(self.height, cy + 18), max(0, cx - 18):min(self.width, cx + 18), :] = [34, 197, 94]
+    def request_keyframe(self) -> None:
+        self.force_key = True
 
-        frame = av.VideoFrame.from_ndarray(img, format="rgb24")
-        frame.pts = self._pts
-        frame.time_base = fractions.Fraction(1, self.fps)
-        return frame
+    def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
 
 
 class SilenceAudioTrack(MediaStreamTrack):
@@ -245,6 +401,48 @@ class RemotePlayAudioTrack(MediaStreamTrack):
 
 
 if HAS_PYREMOTEPLAY:
+    class PassthroughReceiver(AVReceiver):
+        """Passes the console's H.264 and Opus data on without decoding it."""
+
+        def __init__(self, loop: asyncio.AbstractEventLoop, video: EncodedVideoTrack, audio: EncodedAudioTrack):
+            super().__init__()
+            self._loop = loop
+            self._video = video
+            self._audio = audio
+
+        def _get_video_codec(self) -> None:
+            pass
+
+        def _get_audio_codec(self, header: bytes) -> None:
+            frame_size = int.from_bytes(header[6:10], "big")
+            self._audio_config = {
+                "channels": header[0],
+                "bits": header[1],
+                "rate": int.from_bytes(header[2:6], "big"),
+                "frame_size": frame_size,
+            }
+            self._audio.frame_size = frame_size or 480
+            logger.info("Console audio: %s", self._audio_config)
+            self._session.events.emit("audio_config")
+
+        def handle_video_data(self, buf: bytes) -> None:
+            self._call(self._video.push, buf)
+
+        def handle_audio_data(self, buf: bytes) -> None:
+            self._call(self._audio.push, buf)
+
+        def _call(self, fn: Callable[[bytes], None], buf: bytes) -> None:
+            try:
+                self._loop.call_soon_threadsafe(fn, buf)
+            except RuntimeError:
+                pass
+
+        def handle_video(self, frame: av.VideoFrame) -> None:
+            pass
+
+        def handle_audio(self, frame: av.AudioFrame) -> None:
+            pass
+
     class WebRTCReceiver(QueueReceiver):
         """Event-driven A/V receiver pushing low-latency frames straight into asyncio queues."""
 
@@ -325,19 +523,19 @@ class PlayStationSession:
         self.video_queue: asyncio.Queue = asyncio.Queue(maxsize=v_buf)
         self.audio_queue: asyncio.Queue = asyncio.Queue(maxsize=a_buf)
         self.is_test = console.get("ip") == "test-pattern"
-        self.video_track: MediaStreamTrack = (
-            TestPatternVideoTrack(fps=int(self.stream_config.get("fps", 60)))
-            if self.is_test
-            else RemotePlayVideoTrack(self.video_queue)
-        )
-        self.audio_track: MediaStreamTrack = (
-            SilenceAudioTrack()
-            if self.is_test
-            else RemotePlayAudioTrack(self.audio_queue)
-        )
+        self.direct = self.is_test or self.stream_config.get("mode") != "compat"
+        self.pattern: Optional[TestPattern] = None
+        if self.direct:
+            self.video_track: MediaStreamTrack = EncodedVideoTrack(self.request_keyframe)
+            self.audio_track: MediaStreamTrack = SilenceAudioTrack() if self.is_test else EncodedAudioTrack()
+        else:
+            self.video_track = RemotePlayVideoTrack(self.video_queue)
+            self.audio_track = RemotePlayAudioTrack(self.audio_queue)
+        self._last_seq = -1
+        self._last_key_request = 0.0
         self.input_packets = 0
-        self.last_input: Dict[str, Any] = {}
-        self._prev_buttons: Dict[str, bool] = {}
+        self._pressed: set = set()
+        self._sticks: tuple = (0.0, 0.0, 0.0, 0.0)
         self._rumble_callback: Optional[Callable[[float, float, int], None]] = None
         self._active = False
 
@@ -400,7 +598,8 @@ class PlayStationSession:
     async def start(self) -> None:
         self._active = True
         if self.is_test:
-            logger.info("Started Test Pattern WebRTC session")
+            self.pattern = TestPattern(self.video_track.push, fps=int(self.stream_config.get("fps", 60)))
+            self.pattern.start()
             return
 
         if not HAS_PYREMOTEPLAY:
@@ -415,16 +614,24 @@ class PlayStationSession:
         await self.device.async_get_status()
         if not self.device.is_on:
             self.device.wakeup(psn_user)
-            await asyncio.sleep(5)
+            deadline = time.monotonic() + 45
+            while not self.device.is_on:
+                if time.monotonic() > deadline:
+                    raise RuntimeError("The console did not wake up. Check that rest mode allows Remote Play and network wake.")
+                await asyncio.sleep(0.5)
+                await self.device.async_get_status()
+            await asyncio.sleep(1.5)
 
         loop = asyncio.get_running_loop()
         v_buf = max(1, min(4, int(self.stream_config.get("video_buffer", 2))))
-        receiver = WebRTCReceiver(loop, self.video_queue, self.audio_queue, max_frames=v_buf)
+        if self.direct:
+            receiver = PassthroughReceiver(loop, self.video_track, self.audio_track)
+        else:
+            receiver = WebRTCReceiver(loop, self.video_queue, self.audio_queue, max_frames=v_buf)
 
         resolution = self.stream_config.get("resolution") or self.console.get("resolution", "1080p")
         fps = int(self.stream_config.get("fps") or self.console.get("fps", 60))
         quality = self.stream_config.get("quality") or self.console.get("quality", "default")
-        hdr = bool(self.stream_config.get("hdr", False))
 
         # Only pass kwargs supported by this pyremoteplay version's create_session()
         sig = inspect.signature(self.device.create_session)
@@ -435,55 +642,83 @@ class PlayStationSession:
         }
         if "quality" in sig.parameters:
             kwargs["quality"] = quality
-        if "hdr" in sig.parameters:
-            kwargs["hdr"] = hdr
 
-        logger.info("Creating PS session: %s @ %sfps (quality=%s, buf=%s)", resolution, fps, quality, v_buf)
-        self.device.create_session(psn_user, **kwargs)
+        logger.info("Creating PS session: %s @ %sfps (quality=%s, %s)", resolution, fps, quality, "direct" if self.direct else "compat")
+        session = self.device.create_session(psn_user, **kwargs)
+        if not session:
+            raise RuntimeError("This console is not paired with that PSN account. Pair it again with a new PIN.")
         self._hook_rumble(loop)
-        await self.device.connect()
+        if not await self.device.connect():
+            raise RuntimeError(session.error or "The console refused the connection. Is another Remote Play session open?")
 
         if getattr(self.device, "controller", None):
             self.device.controller.start()
             logger.info("Controller worker started")
 
-    def apply_input(self, state: Dict[str, Any]) -> None:
-        self.input_packets += 1
-        self.last_input = state
-
-        if self.is_test and isinstance(self.video_track, TestPatternVideoTrack):
-            self.video_track.last_input = state
+    def request_keyframe(self) -> None:
+        """Ask the source for a fresh keyframe, at most every 300 ms."""
+        now = time.monotonic()
+        if now - self._last_key_request < 0.3:
             return
-
-        if not self.device or not getattr(self.device, "controller", None):
+        self._last_key_request = now
+        if self.pattern:
+            self.pattern.request_keyframe()
             return
-
-        ctrl = self.device.controller
+        session = getattr(self.device, "session", None)
+        stream = getattr(session, "stream", None) or getattr(session, "_stream", None)
+        if not stream or session.is_stopped:
+            return
         try:
-            lx = float(state.get("lx", 0.0))
-            ly = float(state.get("ly", 0.0))
-            rx = float(state.get("rx", 0.0))
-            ry = float(state.get("ry", 0.0))
+            message = ProtoHandler.message()
+            message.type = message.PayloadType.IDRREQUEST
+            stream.send_data(message.SerializeToString(), 1, 2, True)
+            video = getattr(getattr(stream, "_av_handler", None), "_v_stream", None)
+            if video is not None and video.frame > 0:
+                stream.send_corrupt(max(0, video.frame - 1), video.frame)
+        except Exception as exc:
+            logger.warning("Keyframe request failed: %s", exc)
 
-            ctrl.stick("left", point=(lx, ly))
-            ctrl.stick("right", point=(rx, ry))
+    def apply_input(self, state: Dict[str, Any]) -> None:
+        # The channel is unordered so a late packet never holds up a newer one. Skip stale ones.
+        seq = int(state.get("s", self._last_seq + 1))
+        if seq <= self._last_seq:
+            return
+        self._last_seq = seq
+        self.input_packets += 1
+        pressed = set(state.get("b", ()))
 
-            buttons = state.get("buttons", {})
-            for name, pressed in buttons.items():
-                pressed_bool = bool(pressed)
-                if self._prev_buttons.get(name, False) != pressed_bool:
-                    ctrl.button(name, "press" if pressed_bool else "release")
-                    self._prev_buttons[name] = pressed_bool
+        if self.pattern:
+            self.pattern.last_input = {"lx": state.get("lx", 0.0), "ly": state.get("ly", 0.0), "buttons": pressed}
+            return
 
-            if not getattr(ctrl, "running", False):
-                ctrl.update_sticks()
+        ctrl = getattr(self.device, "controller", None)
+        if not ctrl:
+            return
+        try:
+            for name in pressed ^ self._pressed:
+                ctrl.button(name, "press" if name in pressed else "release")
+            self._pressed = pressed
+            sticks = tuple(max(-1.0, min(1.0, float(state.get(k, 0.0)))) for k in ("lx", "ly", "rx", "ry"))
+            if sticks != self._sticks:
+                self._sticks = sticks
+                ctrl.stick("left", point=sticks[:2])
+                ctrl.stick("right", point=sticks[2:])
+                if not getattr(ctrl, "running", False):
+                    ctrl.update_sticks()
         except Exception as exc:
             if self.input_packets % 60 == 1:
                 logger.warning("Controller update error: %s", exc)
 
+    def release_all(self) -> None:
+        self.apply_input({"s": self._last_seq + 1})
+
     async def stop(self) -> None:
         self._active = False
+        if self.pattern:
+            self.pattern.stop()
+            self.pattern = None
         if self.device:
+            self.release_all()
             try:
                 if getattr(self.device, "controller", None):
                     self.device.controller.stop()

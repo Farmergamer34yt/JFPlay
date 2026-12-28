@@ -1,0 +1,7 @@
+.git
+.github
+docs
+*.md
+*.sh
+!entrypoint.sh
+docker-compose*

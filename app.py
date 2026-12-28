@@ -1,13 +1,16 @@
 import asyncio
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
-from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc import RTCPeerConnection, RTCRtpSender, RTCSessionDescription
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
@@ -44,6 +47,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="JFPlay", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
 
 class ConsoleIn(BaseModel):
@@ -79,6 +84,11 @@ def _require_pyremoteplay():
             status_code=500,
             detail=f"pyremoteplay import failed: {PYREMOTEPLAY_ERROR}",
         )
+
+
+@app.get("/api/health")
+async def health():
+    return {"status": "ok", "console_support": HAS_PYREMOTEPLAY}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -134,10 +144,13 @@ async def psn_login(payload: PsnLoginIn):
 async def list_consoles():
     consoles = store.list_all()
     results = []
-    for c in consoles:
+
+    async def with_status(c):
         port = 9302 if c.get("console_type", "PS5") == "PS5" else 987
         status = await asyncio.to_thread(probe_udp_playstation, c["ip"], port, 0.5)
-        results.append({**c, "status": status["state"]})
+        return {**c, "status": status["state"]}
+
+    results.extend(await asyncio.gather(*(with_status(c) for c in consoles)))
     results.insert(
         0,
         {
@@ -156,7 +169,13 @@ async def list_consoles():
 
 @app.post("/api/consoles")
 async def add_console(payload: ConsoleIn):
-    return store.upsert(payload.model_dump())
+    if not re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", payload.ip):
+        raise HTTPException(status_code=400, detail="Enter the console's IP address, for example 192.168.1.40.")
+    known = store.get(payload.ip)
+    data = payload.model_dump()
+    if known and not data["psn_user"]:
+        data.pop("psn_user")
+    return store.upsert(data)
 
 
 @app.delete("/api/consoles/{ip}")
@@ -238,11 +257,17 @@ async def webrtc_offer(offer: OfferIn):
             await existing_pc.close()
             pcs.discard(existing_pc)
             sessions.pop(existing_pc, None)
-            await asyncio.sleep(1.0)
+            if offer.ip != "test-pattern":
+                await asyncio.sleep(1.0)
 
+    config = dict(offer.stream_config or {})
+    if "H264/90000" not in offer.sdp:
+        if offer.ip == "test-pattern":
+            raise HTTPException(status_code=400, detail="This browser has no H.264 support. Try Chrome, Edge or Safari.")
+        config["mode"] = "compat"
+    session = PlayStationSession(console, stream_config=config)
     pc = RTCPeerConnection()
     pcs.add(pc)
-    session = PlayStationSession(console, stream_config=offer.stream_config)
     sessions[pc] = session
 
     try:
@@ -253,8 +278,11 @@ async def webrtc_offer(offer: OfferIn):
         sessions.pop(pc, None)
         raise HTTPException(status_code=500, detail=str(exc))
 
-    pc.addTrack(session.video_track)
+    sender = pc.addTrack(session.video_track)
     pc.addTrack(session.audio_track)
+    if session.direct:
+        # The browser asks for a keyframe when it joins or loses data. Pass that on to the console.
+        sender._send_keyframe = session.request_keyframe
 
     @pc.on("datachannel")
     def on_datachannel(channel):
@@ -273,6 +301,8 @@ async def webrtc_offer(offer: OfferIn):
 
         session.set_rumble_callback(send_rumble)
 
+        channel.on("close", session.release_all)
+
         @channel.on("message")
         def on_message(message):
             try:
@@ -289,9 +319,19 @@ async def webrtc_offer(offer: OfferIn):
             pcs.discard(pc)
             sessions.pop(pc, None)
 
+    want = "video/H264" if session.direct else "video/VP8"
+    codecs = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType in (want, "video/rtx")]
+    for transceiver in pc.getTransceivers():
+        if transceiver.kind == "video":
+            transceiver.setCodecPreferences(codecs)
+
     await pc.setRemoteDescription(
         RTCSessionDescription(sdp=offer.sdp, type=offer.type)
     )
     answer = await pc.createAnswer()
     await pc.setLocalDescription(answer)
-    return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
+    return {
+        "sdp": pc.localDescription.sdp,
+        "type": pc.localDescription.type,
+        "mode": "direct" if session.direct else "compat",
+    }

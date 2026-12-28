@@ -1,100 +1,77 @@
+<img src="static/icon.png" width="96" alt="">
+
 # JFPlay
 
-A self-hosted, low-latency **PlayStation 5 & PlayStation 4 Remote Play** web client built with **FastAPI**, **WebRTC (`aiortc`)**, and **`pyremoteplay`**. Stream video and audio directly to any modern browser with full gamepad, keyboard, and mouse support—no official Sony desktop client required.
+Play your PS5 or PS4 from any modern browser, with a controller, keyboard and mouse, or touch.
 
----
+![JFPlay settings](docs/settings.png)
 
-## Features
+- **Direct video.** The console's own video and sound go straight to your browser. Nothing is re-encoded on the way.
+- **Fast input.** Buttons are sent the moment they change.
+- **Touch controls** for phones and tablets.
+- **Rebindable keyboard and mouse**, with mouse aim and controller rumble.
+- **Live stats** and a delay test that needs no console.
 
-* **Low-Latency WebRTC Streaming:** Real-time 90 kHz video clocking with a configurable drop-oldest frame buffer (1–4 frames) and resampled 48 kHz stereo Opus audio.
-* **Built-In PSN OAuth & Persistent Pairing:** Sign in once through Sony's OAuth redirect flow, save your profile to persistent storage, and pair consoles using only the 8-digit Remote Play PIN.
-* **Dynamic Stream Profiles & Presets:** Switch on the fly between *Competitive (720p@60)*, *Balanced (1080p@60)*, *High Quality*, and *Bandwidth Saver (540p@30)*—or fine-tune resolution, FPS, bitrate quality, HDR, and buffer sizes.
-* **Gamepad, Keyboard & Mouse Controls:**
-  * Native browser Gamepad API support with configurable stick deadzones and dual-rumble vibration feedback.
-  * Fully rebindable Keyboard & Mouse controls (saved in `localStorage`) with **Mouse Aim (Pointer Lock)** to drive the Right Stick.
-  * Switchable input modes: *Auto (Gamepad + KB/M)*, *Keyboard + Mouse Only*, or *Gamepad Only*.
-* **Live Telemetry & Diagnostics:** Built-in HUD showing WebRTC connection state, FPS, RTT, stick coordinates, and rumble status—plus a synthetic **WebRTC Test Pattern** target for testing latency without a console.
-* **Modern PS5 Compatibility:** Includes runtime shims for modern PS5 Takion protocol handshakes (`client_version=12`), PyAV `Flags.low_delay`, and `pyee` event emitters.
-
----
-
-## Quick Start (Docker / ZimaOS)
-
-Run the container with host networking so UDP discovery (DDP) and WebRTC ICE candidates work cleanly on your LAN:
+## Install on ZimaOS or CasaOS
 
 ```bash
-docker run -d \
-  --name jfplay \
-  --restart unless-stopped \
-  --network host \
-  -e PORT=8443 \
-  -e DATA_DIR=/data \
-  -e HOME=/data \
-  -e DEFAULT_FPS=60 \
-  -e DEFAULT_RESOLUTION=1080p \
-  -e PS5_CLIENT_VERSION=12 \
-  -e TZ=America/Denver \
-  -v /DATA/AppData/jfplay/data:/data \
-  ghcr.io/farmergamer34yt/jfplay:latest
+curl -fsSL https://raw.githubusercontent.com/Farmergamer34yt/JFPlay/main/zimaos-install.sh | sudo bash
 ```
 
-> **Important:** Keep `-e HOME=/data` and the `/data` volume mount so your PSN OAuth profile and console pairing keys persist across container updates.
+Then open `https://SERVER_IP:8443`. Your browser warns about the certificate the first time, because the app makes its own. Controllers and mouse aim need the `https` address.
 
----
+Run it again to update. Your PSN sign-in and paired consoles are kept.
 
-## Environment Variables
+<details>
+<summary>Install from the dashboard instead</summary>
 
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `PORT` | `8443` | Web server port. |
-| `DATA_DIR` | `/data` | Directory for `consoles.json` and persistent app data. |
-| `HOME` | `/data` | Ensures `pyremoteplay` stores `.pyremoteplay/profiles.json` on the mounted volume. |
-| `DEFAULT_FPS` | `60` | Default stream frame rate (`30` or `60`). |
-| `DEFAULT_RESOLUTION` | `1080p` | Default stream resolution (`360p`, `540p`, `720p`, `1080p`). |
-| `PS5_CLIENT_VERSION` | `12` | Takion protocol version sent during the PS5 handshake. Bump if a future firmware update requires it. |
-| `TZ` | `UTC` | Container timezone. |
+Choose **+ > Install a customized app > Import**, paste [docker-compose.yml](docker-compose.yml) and install.
+</details>
 
----
+## Set up a console
 
-## Setup & Pairing
+1. **Sign in.** Choose **Sign In**, open Sony's page and sign in until you reach a blank page. Copy its whole address, paste it into JFPlay and save.
+2. **Add the console.** Choose **+ Console** and enter its name and IP address.
+3. **Pair it.** On the console, open **Settings > System > Remote Play > Link Device**. Choose **Pair** in JFPlay and enter the 8-digit PIN.
+4. **Play.** Choose **Connect**. A console in rest mode wakes up first.
 
-1. **Open JFPlay** in your browser at `http://<server-ip>:8443` (or `https://` if behind a reverse proxy—HTTPS is recommended for Pointer Lock and Gamepad APIs).
-2. **Sign in to PSN:**
-   * Click **Sign In** in the sidebar and open Sony's official login page in a new tab.
-   * Complete the login until you reach the blank `redirect` page.
-   * Copy the **entire URL** from the address bar, paste it into JFPlay, and click **Save PSN Account**.
-3. **Add Your Console:**
-   * Click **+ Console**, enter a name and your PlayStation's LAN IP address, and save.
-4. **Pair with 8-Digit PIN:**
-   * On your PlayStation, go to **Settings → System → Remote Play → Link Device** to display an 8-digit PIN.
-   * Click **Pair** on your console card in JFPlay, enter the PIN, and submit.
-5. **Connect & Play:**
-   * Click **Connect** to start streaming. Use **Wake** to wake a console from Rest Mode.
+## Get the least delay
 
----
+- Connect the console and the server by cable. This matters more than any setting.
+- Use the **Lowest delay** preset and leave **Smoothing** off.
+- Use Chrome or Edge, and a wired controller if you can.
+- Away from home, use a VPN that connects directly, such as Tailscale or WireGuard.
+- Open **Stats** while playing. A high network round trip is a connection problem. A high browser buffer usually means Wi-Fi interference.
 
-## Default Keyboard & Mouse Controls
+## Default keys
 
-All bindings can be customized in **⚙ Settings → Controls & Keybinds** and are saved automatically in your browser:
+| PlayStation | Keyboard and mouse |
+| --- | --- |
+| Left stick | `W` `A` `S` `D` |
+| Right stick | `I` `J` `K` `L`, or mouse aim |
+| Cross, Circle | `Space`, `C` |
+| Square, Triangle | `R`, `F` |
+| L1, R1 | `Q`, `E` |
+| L2, R2 | Right click, left click |
+| L3, R3 | `Left Shift`, `V` |
+| D-pad | Arrow keys |
+| Options, Create, Touchpad, PS | `Enter`, `Tab`, `M`, `Home` |
 
-| PlayStation Input | Default Binding |
-| :--- | :--- |
-| Left Stick | `W` `A` `S` `D` |
-| Right Stick | `I` `J` `K` `L` or **Mouse Aim (Pointer Lock)** |
-| Cross (✕) / Circle (○) | `Space` / `C` |
-| Square (□) / Triangle (△) | `R` / `F` |
-| L1 / R1 | `Q` / `E` |
-| L2 / R2 | `Right Click` / `Left Click` |
-| L3 / R3 | `Left Shift` / `V` |
-| D-Pad | `Arrow Keys` |
-| Options / Create / Touchpad / PS | `Enter` / `Tab` / `M` / `Home` |
+Change them under **Settings > Controls & Keybinds**.
 
-*Click **Mouse Aim** in the toolbar (then click the video) to lock your cursor to the Right Stick. Press `Esc` to unlock.*
+## Settings
 
----
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `PORT` | `8443` | Web page port |
+| `PS5_CLIENT_VERSION` | `12` | Remote Play version sent to the console |
+| `HOME`, `DATA_DIR` | `/data` | Where sign-ins and consoles are saved. Leave both as they are |
 
-## Troubleshooting
+## If something goes wrong
 
-* **Asked to re-pair after disconnecting:** Verify `-e HOME=/data` is set in your `docker run` command and check that `/data/.pyremoteplay/profiles.json` exists. Always use the **Disconnect** button so the server cleanly closes the Remote Play session on the PS5.
-* **No audio on connect:** Modern browsers block unmuted autoplay until you interact with the page—click the video canvas once or adjust the volume slider.
-* **`Version not accepted` in container logs:** Sony occasionally increments the PS5 Remote Play protocol version in firmware updates. Recreate the container with `-e PS5_CLIENT_VERSION=13` (or the latest version) without needing to rebuild the image.
+- **Black picture:** JFPlay switches to Compatibility mode by itself after 8 seconds. You can also choose it under **Settings > Stream > Video path**.
+- **No sound:** click the video once. Browsers block sound until you do.
+- **`Version not accepted` in the log:** Sony changed the protocol. Try `PS5_CLIENT_VERSION=13`.
+- **Asked to pair again:** check that `HOME` is `/data`.
+
+There is no password, so keep JFPlay on your home network or a VPN.
